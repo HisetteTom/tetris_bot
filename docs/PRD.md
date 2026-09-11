@@ -1,14 +1,10 @@
-Save this content as `PRD.md` in the root of your project directory alongside the cloned `TetrisGYM` repository. It is structured specifically for agentic environments like Antigravity to parse into implementation plans, task lists, and isolated execution steps.
-
----
-
 # PRD: NES Tetris 1:1 Simulator, Bitboard Solver & Benchmarking Lab
 
 ## 1. Project Overview & Vision
 
 This project builds a cycle- and logic-accurate 1989 Nintendo Entertainment System (NES) Tetris simulator in Rust, paired with a sub-microsecond bitboard evaluation bot, an algorithmic benchmark testbed, and an ultra-lightweight desktop GUI using Tauri v2.
 
-The reference ground truth for all game mechanics is the cloned repository `TetrisGYM` (`src/`).
+The reference ground truth for all game mechanics is the repository `TetrisGYM` (`src/`).
 
 ### Core Objectives
 
@@ -24,6 +20,7 @@ The reference ground truth for all game mechanics is the cloned repository `Tetr
 * **Language & Toolchain:** Rust (latest stable, 2021/2024 edition).
 * **Application Shell:** Tauri v2 (utilizing native OS Webview, avoiding Chromium/Electron overhead).
 * **Frontend:** TypeScript + Svelte (or lightweight HTML5 Canvas) for 60 FPS pixel-accurate rendering.
+* **Emulator Testbed:** Macroquad desktop front-end (`crates/desktop-app`) for immediate ROM testing and interactive playback.
 * **Benchmarking & Profiling:** `criterion.rs` for statistical benchmarks, `flamegraph` / `pprof` for cache and call profiling.
 * **Concurrency:** `rayon` for multi-threaded benchmark sweeps and headless batch simulations.
 
@@ -35,28 +32,30 @@ The agent must read and verify logic against the assembly modules in `TetrisGYM/
 
 | Component | Assembly Routine / Label | Source Location | Exact Logic to Port |
 | --- | --- | --- | --- |
-| **PRNG** | `generateNextPseudorandomNumber` | `src/util/math.asm` | 16-bit LFSR with taps at bits 1 and 9; modulo 8 with reroll on 7 or duplicate piece. |
-| **Pieces & Rotations** | `tetrominoData`, `pieceOrientationData` | `src/data/mult_orient.asm` | 19 static orientations; asymmetrical rotation centers for I, S, Z; zero wall kicks. |
-| **DAS (Autorepeat)** | `autorepeatX` | `src/nmi/pollcontroller.asm` | 16-frame initial delay, 6-frame repeat cadence, directional lock, and wall-charging behavior. |
-| **Entry Delay (ARE)** | `updatePlayfield`, `incrementPlayfieldRow` | `src/playstate/spawnnext.asm` | Variable freeze between piece lock and spawn: $\text{ARE} = 10 + \lfloor (19 - \text{row}) / 4 \rfloor \times 2$ frames. |
-| **Fall Speed** | `fallSpeedTable` | `src/constants.asm` | Fixed array of frames-per-drop indexed by level (0 to 29). |
+| **PRNG** | `generateNextPseudorandomNumber` | `src/util/core.asm` | 16-bit LFSR with taps at bits 1 and 9; modulo 8 with reroll on 7 or duplicate piece. |
+| **Pieces & Rotations** | `tetriminoTypeFromOrientation`, `orientationTableY`, `orientationTableX`, `spawnTable` | `src/data/mult_orient.asm` | 19 static orientations; asymmetrical rotation centers for I, S, Z; zero wall kicks. |
+| **DAS (Autorepeat)** | `handleAutorepeat`, `autorepeatX` | `src/playstate/active.asm`, `src/ram.asm` | 16-frame initial delay, 6-frame repeat cadence, directional lock, and wall-charging behavior. |
+| **Entry Delay (ARE)** | `updatePlayfield`, `playState_spawnNextTetrimino` | `src/playstate/util.asm`, `src/playstate/spawnnext.asm` | Variable freeze between piece lock and spawn: $\text{ARE} = 10 + \lfloor (19 - \text{row}) / 4 \rfloor \times 2$ frames. |
+| **Fall Speed** | `lookupDropSpeed`, `framesPerDropTableNTSC`, `framesPerDropTablePAL` | `src/playstate/active.asm` | Fixed array of frames-per-drop indexed by level (0 to 29). |
 
 ---
 
 ## 4. System Architecture & Crates
 
 ```
-nes-tetris-lab/
+Tetris_bot/
 ├── Cargo.toml
-├── PRD.md
-├── TetrisGYM/                   <-- Cloned reference repository & mod base
+├── docs/
+│   └── PRD.md
+├── TetrisGYM/                   <-- Reference repository, ROM hack source & built tetris.nes
 ├── crates/
+│   ├── desktop-app/             <-- Macroquad + nescore interactive runner and test harness
 │   ├── nes-core/                <-- 1:1 frame-accurate 6502 emulator port
 │   ├── bitboard-engine/         <-- Compact [u16; 20] representations & moves
 │   ├── solver-bot/              <-- Beam search, heuristics & path planner
 │   └── bench-suite/             <-- Perft suites, Criterion benchmarks
-└── src-tauri/                   <-- Tauri v2 IPC bridge and desktop entry
-└── ui/                          <-- Svelte / Canvas frontend
+└── src-tauri/                   <-- Tauri v2 IPC bridge and desktop entry (planned)
+└── ui/                          <-- Svelte / Canvas frontend (planned)
 ````
 
 ### Module Specifications
@@ -133,7 +132,7 @@ Agents working on this repository should implement the system in sequential, ver
 ### Phase 1: Core Mechanics Port (`nes-core`)
 
 * [ ] Inspect `TetrisGYM/src/` and extract PRNG tables and logic into `crates/nes-core/src/prng.rs`.
-* [ ] Implement `tetrominoData` lookup tables (all 19 orientations) in `crates/nes-core/src/pieces.rs`.
+* [ ] Implement orientation and piece tables (all 19 orientations from `tetriminoTypeFromOrientation`, `orientationTableX`, `orientationTableY`) in `crates/nes-core/src/pieces.rs`.
 * [ ] Implement the frame-based state machine (DAS counters, gravity drop table, ARE timer) in `crates/nes-core/src/game.rs`.
 * [ ] Write unit tests verifying that RNG sequences match known seed traces from real NES executions.
 

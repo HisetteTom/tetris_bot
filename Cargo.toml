@@ -1,0 +1,5 @@
+[workspace]
+members = [
+    "crates/desktop-app",
+]
+resolver = "2"

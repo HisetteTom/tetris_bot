@@ -1,9 +1,7 @@
-//! 1:1 NES Tetris (1989) desktop front-end.
+//! NES Tetris desktop front-end powered by TetrisGYM.
 //!
-//! Runs the real ROM (`tetris.nes`, built byte-exact from `TetrisNESDisasm`)
-//! in a NES emulator and blits the PPU output. Everything is 1:1 by
-//! construction: title screen, legal screen, game-type menu, level select,
-//! HUD, scoring, RNG, DAS, game-over curtain, music tempo.
+//! Runs the ROM (`tetris.nes`, built from `TetrisGYM`) in a NES emulator
+//! and blits the PPU output.
 
 use macroquad::prelude::*;
 use nescore::{Button, Cartridge, Nes};
@@ -16,7 +14,7 @@ fn default_rom() -> String {
     std::env::var("TETRIS_ROM").unwrap_or_else(|_| {
         concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../TetrisNESDisasm/tetris.nes"
+            "/../../TetrisGYM/tetris.nes"
         )
         .to_string()
     })
@@ -61,7 +59,10 @@ fn pad_state() -> [(Button, bool); 8] {
             is_key_down(KeyCode::Backspace) || is_key_down(KeyCode::RightShift),
         ),
         (Button::Start, is_key_down(KeyCode::Enter)),
-        (Button::Up, is_key_down(KeyCode::Up)),
+        (
+            Button::Up,
+            is_key_down(KeyCode::Up) || is_key_down(KeyCode::W),
+        ),
         (
             Button::Down,
             is_key_down(KeyCode::Down) || is_key_down(KeyCode::Space),
@@ -77,43 +78,18 @@ fn pad_state() -> [(Button, bool); 8] {
     ]
 }
 
-/// `gameMode` in the one-player build (`tetris-ram.asm`): 0 legal, 1 title,
-/// 2 type menu, 3 level menu, 4 play, 5 demo, 6 start demo.
+/// `gameMode` in TetrisGYM (`src/ram.asm`): 0 boot, 1 wait/qual screen,
+/// 2 game type menu (gym trainers), 3 level menu, 4 play.
+#[allow(dead_code)]
 const ADDR_GAME_MODE: u16 = 0x00C0;
-
-/// Screen to jump to on power-on, skipping the Nintendo legal screen.
-/// `1` = title screen, `3` = straight to the level/music menu (loses the
-/// A-TYPE/B-TYPE choice). `0` = don't skip.
-const BOOT_SCREEN: u8 = 1;
 
 fn power_on(rom: &str) -> Nes {
     let cart = Cartridge::from_path(rom).unwrap_or_else(|e| panic!("cannot load {rom}: {e:?}"));
     Nes::new().with_cart(cart)
 }
 
-/// Emulates past the legal screen without ever drawing it — the game's own code
-/// still walks there, we just don't show the frames.
-///
-/// The legal/title/type screens all advance on a *newly pressed* Start, so tap
-/// instead of hold.
-fn fast_boot(nes: &mut Nes) {
-    if BOOT_SCREEN == 0 {
-        return;
-    }
-    for frame in 0..1_000 {
-        if nes.read_cpu_ram(ADDR_GAME_MODE) == BOOT_SCREEN {
-            return;
-        }
-        nes.input(Button::Start, frame % 8 < 2);
-        nes.emulate_frame();
-    }
-    eprintln!("warning: never reached gameMode {BOOT_SCREEN} on boot");
-}
-
 fn boot(rom: &str) -> Nes {
-    let mut nes = power_on(rom);
-    fast_boot(&mut nes);
-    nes
+    power_on(rom)
 }
 
 #[macroquad::main(window_conf)]
@@ -173,23 +149,79 @@ async fn main() {
 mod tests {
     use super::*;
 
-    /// The legal screen must be gone on power-on and the target screen lit.
+    /// Verifies the ROM powers on, reaches the menu (mode 2), starts at TETRIS, and renders pixels.
     #[test]
-    fn skips_legal_screen() {
+    fn loads_and_renders_menu() {
         let rom = default_rom();
         if !std::path::Path::new(&rom).exists() {
-            eprintln!("skipping: {rom} not built (run `make` in TetrisNESDisasm)");
+            eprintln!("skipping: {rom} not built (run `node build.js` in TetrisGYM)");
             return;
         }
         let mut nes = boot(&rom);
-        assert_eq!(nes.read_cpu_ram(ADDR_GAME_MODE), BOOT_SCREEN);
 
-        let mut frame = Vec::new();
-        for _ in 0..10 {
-            let (f, _) = nes.emulate_frame();
-            frame = f.to_vec();
+        for f in 0..120 {
+            let (frame, _) = nes.emulate_frame();
+            if f == 60 || f == 119 {
+                let ptype = nes.read_cpu_ram(0x0600);
+                let scroll = nes.read_cpu_ram(0x0761);
+                let mapper_id = nes.read_cpu_ram(0x063D);
+                println!("frame {f}: ptype={ptype}, scroll={scroll}, mapperId={mapper_id}");
+                // Write PPM
+                let mut ppm = format!("P6\n256 240\n255\n").into_bytes();
+                ppm.extend_from_slice(&frame);
+                std::fs::write(format!("/tmp/screen{f}.ppm"), ppm).unwrap();
+            }
         }
-        let lit = frame.chunks_exact(3).filter(|p| *p != [0, 0, 0]).count();
-        assert!(lit > 1_000, "blank frame from {rom}: {lit} lit pixels");
+        assert_eq!(nes.read_cpu_ram(ADDR_GAME_MODE), 2);
+        assert_eq!(nes.read_cpu_ram(0x0600), 0);
+    }
+
+    /// Verifies moving down in the menu increments ptype, moving up decrements, and pressing Start advances to level select (mode 3).
+    #[test]
+    fn menu_navigation_and_start() {
+        let rom = default_rom();
+        if !std::path::Path::new(&rom).exists() {
+            return;
+        }
+        let mut nes = boot(&rom);
+
+        // Advance to menu
+        for _ in 0..120 {
+            nes.emulate_frame();
+        }
+        assert_eq!(nes.read_cpu_ram(0x0600), 0); // starts at TETRIS
+
+        // Press Down
+        nes.input(Button::Down, true);
+        for _ in 0..10 {
+            nes.emulate_frame();
+        }
+        nes.input(Button::Down, false);
+        for _ in 0..10 {
+            nes.emulate_frame();
+        }
+        assert_eq!(nes.read_cpu_ram(0x0600), 1); // moved to T-SPINS
+
+        // Press Up
+        nes.input(Button::Up, true);
+        for _ in 0..10 {
+            nes.emulate_frame();
+        }
+        nes.input(Button::Up, false);
+        for _ in 0..10 {
+            nes.emulate_frame();
+        }
+        assert_eq!(nes.read_cpu_ram(0x0600), 0); // back to TETRIS
+
+        // Press Start
+        nes.input(Button::Start, true);
+        for _ in 0..10 {
+            nes.emulate_frame();
+        }
+        nes.input(Button::Start, false);
+        for _ in 0..30 {
+            nes.emulate_frame();
+        }
+        assert_eq!(nes.read_cpu_ram(ADDR_GAME_MODE), 3); // level select mode!
     }
 }

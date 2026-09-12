@@ -29,6 +29,7 @@ Key mappings support both QWERTY and AZERTY layouts:
 | **Start** | `Enter` | |
 | **Select** | `Backspace` | `Right Shift` |
 | **Reset Emulator** | `R` | |
+| **Toggle HUD** | `H` | |
 
 ## Project Structure
 
@@ -42,7 +43,10 @@ Tetris_bot/
 │   └── agents/                  # Agent conventions and triage docs
 ├── TetrisGYM/                   # Reference ROM hack source & prebuilt tetris.nes
 └── crates/
-    └── desktop-app/             # Macroquad + nescore desktop runner & test harness
+    └── desktop-app/             # Macroquad + nescore desktop runner, RAM extractor & HUD overlay
+        ├── src/main.rs          # Emulation loop & 1:1 PPU texture rendering
+        ├── src/state.rs         # Real-time RAM reader (DAS, board, piece, score/lines)
+        └── src/hud.rs           # Catppuccin Macchiato in-game diagnostic HUD (toggleable via H)
 ```
 
 ## Building the ROM

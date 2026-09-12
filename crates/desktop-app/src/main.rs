@@ -78,10 +78,12 @@ fn pad_state() -> [(Button, bool); 8] {
     ]
 }
 
-/// `gameMode` in TetrisGYM (`src/ram.asm`): 0 boot, 1 wait/qual screen,
-/// 2 game type menu (gym trainers), 3 level menu, 4 play.
-#[allow(dead_code)]
-const ADDR_GAME_MODE: u16 = 0x00C0;
+mod hud;
+mod state;
+
+use hud::render_hud;
+pub use state::ADDR_GAME_MODE;
+use state::RamState;
 
 fn power_on(rom: &str) -> Nes {
     let cart = Cartridge::from_path(rom).unwrap_or_else(|e| panic!("cannot load {rom}: {e:?}"));
@@ -96,6 +98,7 @@ fn boot(rom: &str) -> Nes {
 async fn main() {
     let rom = std::env::args().nth(1).unwrap_or_else(default_rom);
     let mut nes = boot(&rom);
+    let mut hud_visible = true;
 
     let texture = Texture2D::from_rgba8(
         NES_W,
@@ -108,6 +111,10 @@ async fn main() {
     loop {
         if is_key_pressed(KeyCode::R) {
             nes = boot(&rom);
+        }
+
+        if is_key_pressed(KeyCode::H) {
+            hud_visible = !hud_visible;
         }
 
         for (btn, down) in pad_state() {
@@ -140,6 +147,9 @@ async fn main() {
                 ..Default::default()
             },
         );
+
+        let ram_state = RamState::from_nes(&nes);
+        render_hud(&ram_state, hud_visible);
 
         next_frame().await;
     }
@@ -223,5 +233,26 @@ mod tests {
             nes.emulate_frame();
         }
         assert_eq!(nes.read_cpu_ram(ADDR_GAME_MODE), 3); // level select mode!
+    }
+
+    /// Verifies RamState accurately reflects the emulator state in menu.
+    #[test]
+    fn ram_state_extraction() {
+        let rom = default_rom();
+        if !std::path::Path::new(&rom).exists() {
+            return;
+        }
+        let mut nes = boot(&rom);
+
+        for _ in 0..120 {
+            nes.emulate_frame();
+        }
+
+        let state = RamState::from_nes(&nes);
+        assert_eq!(state.game_mode, 2);
+        assert_eq!(state.mode_name(), "GYM Menu");
+        assert_eq!(state.max_height, 0);
+        assert_eq!(state.holes, 0);
+        assert_eq!(state.occupied_count, 0);
     }
 }

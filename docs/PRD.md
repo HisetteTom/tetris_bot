@@ -60,7 +60,15 @@ Tetris_bot/
 
 ### Module Specifications
 
-#### 4.1. `crates/nes-core`
+#### 4.1. `crates/desktop-app`
+
+* **Role:** Interactive emulator front-end, live telemetry visualizer, and ground-truth validation harness.
+* **Features:**
+  * 60 FPS pixel-scaled PPU blit via Macroquad.
+  * Direct CPU RAM state reader (`src/state.rs`): Extracts game mode, play state, piece positions, DAS charge ($0..=16$), fall timer, drop speed, score, level, lines, and playfield metrics.
+  * In-game Catppuccin Macchiato diagnostic HUD overlay (`src/hud.rs`), toggleable via `H`.
+
+#### 4.2. `crates/nes-core`
 
 * **Role:** Ground-truth deterministic simulator operating at 60 Hz frame ticks.
 * **State Machine:**
@@ -73,7 +81,7 @@ Tetris_bot/
 
 * **Verification API:** Must support stepping frame-by-frame and loading input logs (e.g., recorded button sequences) to assert deterministic state replication against emulator traces.
 
-#### 4.2. `crates/bitboard-engine`
+#### 4.3. `crates/bitboard-engine`
 
 * **Role:** High-speed calculation engine used by the solver.
 * **Board Representation:** `struct BitBoard([u16; 20])` where the 10 playable columns occupy bits `0..=9`.
@@ -84,7 +92,7 @@ Tetris_bot/
 
 
 
-#### 4.3. `crates/solver-bot`
+#### 4.4. `crates/solver-bot`
 
 * **Role:** Real-time AI player and search tree evaluator.
 * **Pathfinder:** Determines if a target $(X, \text{orientation})$ is legally reachable from the spawn point given the current DAS state and gravity speed.
@@ -103,7 +111,7 @@ $$\text{Score} = w_1 \cdot \text{AggregateHeight} + w_2 \cdot \text{Lines} + w_3
 
 
 
-#### 4.4. `crates/bench-suite`
+#### 4.5. `crates/bench-suite`
 
 * **Role:** Academic evaluation, regression testing, and hardware efficiency validation.
 * **Benchmarks:**
@@ -113,7 +121,7 @@ $$\text{Score} = w_1 \cdot \text{AggregateHeight} + w_2 \cdot \text{Lines} + w_3
 
 
 
-#### 4.5. `ui/` & `src-tauri/`
+#### 4.6. `ui/` & `src-tauri/`
 
 * **Role:** Desktop presentation layer.
 * **Features:**
@@ -128,6 +136,13 @@ $$\text{Score} = w_1 \cdot \text{AggregateHeight} + w_2 \cdot \text{Lines} + w_3
 ## 5. Phased Implementation Plan
 
 Agents working on this repository should implement the system in sequential, verifiable steps:
+
+### Phase 0: Ground Truth & Emulation Testbed (`desktop-app`)
+
+* [x] Boot `TetrisGYM` ROM in Macroquad desktop harness with 1:1 60 FPS PPU blitting.
+* [x] Real-time CPU RAM state reader (`src/state.rs`): DAS, active/next piece, playfield metrics, score, lines.
+* [x] In-game Catppuccin Macchiato diagnostic HUD (`src/hud.rs`), toggleable via `H`.
+* [x] Integration test suite verifying RAM extraction against running emulator states.
 
 ### Phase 1: Core Mechanics Port (`nes-core`)
 

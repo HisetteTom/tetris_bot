@@ -2,3 +2,9 @@ target/
 **/*.rs.bk
 Cargo.lock
 .scratch/
+.idea/
+training_log.jsonl
+checkpoints/
+checkpoints_backup/
+checkpoints_backup_gen188/
+traces/

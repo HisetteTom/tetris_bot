@@ -20,7 +20,7 @@ pub const ADDR_PLAYFIELD: u16 = 0x0400; // 200 bytes (10 cols x 20 rows)
 
 pub const EMPTY_TILE: u8 = 0xEF;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RamState {
     pub game_mode: u8,
     pub play_state: u8,
@@ -39,6 +39,9 @@ pub struct RamState {
     pub holes: u16,
     pub occupied_count: u16,
     pub col_heights: [u8; 10],
+    /// Locked playfield, row-major: bit `col` of `board[row]` is filled.
+    /// Rows are the raw buffer rows, matching `tetriminoY`.
+    pub board: [u16; 20],
 }
 
 impl RamState {
@@ -89,6 +92,7 @@ impl RamState {
         let mut col_heights = [0u8; 10];
         let mut occupied_count = 0u16;
         let mut holes = 0u16;
+        let mut board = [0u16; 20];
 
         for col in 0..10 {
             let mut top_found = false;
@@ -99,6 +103,7 @@ impl RamState {
 
                 if is_filled {
                     occupied_count += 1;
+                    board[row] |= 1u16 << col;
                     if !top_found {
                         top_found = true;
                         col_heights[col] = (20 - row) as u8;
@@ -129,6 +134,7 @@ impl RamState {
             holes,
             occupied_count,
             col_heights,
+            board,
         }
     }
 

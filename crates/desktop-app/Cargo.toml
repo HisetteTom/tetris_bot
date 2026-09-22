@@ -6,3 +6,5 @@ edition = "2021"
 [dependencies]
 macroquad = "0.4"
 nescore = "0.2"
+bitboard-engine = { path = "../bitboard-engine" }
+ai-agent = { path = "../ai-agent" }

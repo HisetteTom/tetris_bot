@@ -1,5 +1,21 @@
 [workspace]
 members = [
     "crates/desktop-app",
+    "crates/bitboard-engine",
+    "crates/ai-agent",
 ]
 resolver = "2"
+
+# The emulator's frame loop is the hot path of every integration test;
+# debug-build nescore runs at ~20fps and triples suite time.
+[profile.dev.package.nescore]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[profile.bench]
+inherits = "release"

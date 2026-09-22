@@ -1,42 +1,39 @@
-# PRD: NES Tetris 1:1 Simulator, Bitboard Solver & Benchmarking Lab
+# PRD: NES Tetris Simulator, Bitboard Engine & Neuroevolution Lab
 
 ## 1. Project Overview & Vision
 
-This project builds a cycle- and logic-accurate 1989 Nintendo Entertainment System (NES) Tetris simulator in Rust, paired with a sub-microsecond bitboard evaluation bot, an algorithmic benchmark testbed, and an ultra-lightweight desktop GUI using Tauri v2.
-
-The reference ground truth for all game mechanics is the repository `TetrisGYM` (`src/`).
+A cycle- and logic-accurate 1989 NES Tetris simulator in Rust, paired with a headless bitboard engine, a Neuroevolution placement policy (Evaluation MLP), and an ultra-lightweight desktop front-end. The reference ground truth for all game mechanics is the repository `TetrisGYM`.
 
 ### Core Objectives
 
-1. **Mechanical Parity:** Exact replication of NES 6502 assembly mechanics (LFSR PRNG, 19 piece orientations, DAS autorepeat timers, ARE entry delays, and drop-speed tables).
-2. **Extreme Optimization:** Translation of the $10 \times 20$ grid into compact 16-bit integer bitboards (`[u16; 20]`) for single-cycle collision detection and branchless line-clearing.
-3. **High-Performance Bot:** An autonomous solver capable of evaluating over 1,000,000 board configurations per second per core using beam search and spatial heuristics.
-4. **Hardware Discipline:** Zero GPU requirement, minimal RAM footprint (<80 MB), and negligible idle CPU (<1%), using compute bursts strictly during solver passes or benchmark sweeps.
+1. **Mechanical parity:** Exact replication of NES mechanics (LFSR PRNG, 19 piece orientations, DAS autorepeat, ARE entry delays, drop-speed tables) verified against the ROM.
+2. **Bitboard speed:** $10 \times 20$ grid on `[u16; 20]` rows for single-cycle collision and branchless line clears in a dependency-free headless simulator.
+3. **Executable AI:** Neuroevolution-trained Evaluation MLP scores only placements reachable by a frame-timed Controller Walk at the active level.
+4. **Level-30 competence:** Deterministic held-out and drought-heavy benchmarks with median/worst-case survival, lines, Tetrises, Tetris rate, score, and placement latency.
 
 ---
 
-## 2. Technical Stack & Hardware Constraints
+## 2. Technical Stack
 
-* **Language & Toolchain:** Rust (latest stable, 2021/2024 edition).
-* **Application Shell:** Tauri v2 (utilizing native OS Webview, avoiding Chromium/Electron overhead).
-* **Frontend:** TypeScript + Svelte (or lightweight HTML5 Canvas) for 60 FPS pixel-accurate rendering.
-* **Emulator Testbed:** Macroquad desktop front-end (`crates/desktop-app`) for immediate ROM testing and interactive playback.
-* **Benchmarking & Profiling:** `criterion.rs` for statistical benchmarks, `flamegraph` / `pprof` for cache and call profiling.
-* **Concurrency:** `rayon` for multi-threaded benchmark sweeps and headless batch simulations.
+* **Language:** Rust (edition 2021), workspace with three crates.
+* **Emulator front-end:** Macroquad desktop runner (`nescore` PPU blit, RAM reader, HUD).
+* **Headless engine:** `bitboard-engine` — board, PRNG, walk, reachability, simulator.
+* **AI / training:** `ai-agent` — MLP, features, fitness, evolution, checkpoints, `train` / `validate` bins.
+* **Concurrency:** `rayon` for population evaluation; release profile uses fat LTO.
 
 ---
 
 ## 3. Reference Mapping: `TetrisGYM` Ingestion
 
-The agent must read and verify logic against the assembly modules in `TetrisGYM/src/`:
-
 | Component | Assembly Routine / Label | Source Location | Exact Logic to Port |
 | --- | --- | --- | --- |
 | **PRNG** | `generateNextPseudorandomNumber` | `src/util/core.asm` | 16-bit LFSR with taps at bits 1 and 9; modulo 8 with reroll on 7 or duplicate piece. |
 | **Pieces & Rotations** | `tetriminoTypeFromOrientation`, `orientationTableY`, `orientationTableX`, `spawnTable` | `src/data/mult_orient.asm` | 19 static orientations; asymmetrical rotation centers for I, S, Z; zero wall kicks. |
-| **DAS (Autorepeat)** | `handleAutorepeat`, `autorepeatX` | `src/playstate/active.asm`, `src/ram.asm` | 16-frame initial delay, 6-frame repeat cadence, directional lock, and wall-charging behavior. |
-| **Entry Delay (ARE)** | `updatePlayfield`, `playState_spawnNextTetrimino` | `src/playstate/util.asm`, `src/playstate/spawnnext.asm` | Variable freeze between piece lock and spawn: $\text{ARE} = 10 + \lfloor (19 - \text{row}) / 4 \rfloor \times 2$ frames. |
-| **Fall Speed** | `lookupDropSpeed`, `framesPerDropTableNTSC`, `framesPerDropTablePAL` | `src/playstate/active.asm` | Fixed array of frames-per-drop indexed by level (0 to 29). |
+| **DAS (Autorepeat)** | `handleAutorepeat`, `autorepeatX` | `src/playstate/active.asm`, `src/ram.asm` | 16-frame initial delay, 6-frame repeat cadence, directional lock, wall-charging. |
+| **Entry Delay (ARE)** | `updatePlayfield`, `playState_spawnNextTetrimino` | `src/playstate/util.asm`, `src/playstate/spawnnext.asm` | $\text{ARE} = 10 + \lfloor (19 - \text{row}) / 4 \rfloor \times 2$ frames. |
+| **Fall Speed** | `lookupDropSpeed`, `framesPerDropTableNTSC` | `src/playstate/active.asm` | Frames-per-drop indexed by level (0–29). |
+
+ROM ↔ simulator parity is covered by golden-trace tests (`crates/desktop-app/tests/rng_parity.rs`).
 
 ---
 
@@ -44,142 +41,119 @@ The agent must read and verify logic against the assembly modules in `TetrisGYM/
 
 ```
 Tetris_bot/
-├── Cargo.toml
+├── Cargo.toml                     # workspace members below
+├── CONTEXT.md                     # domain glossary
 ├── docs/
-│   └── PRD.md
-├── TetrisGYM/                   <-- Reference repository, ROM hack source & built tetris.nes
-├── crates/
-│   ├── desktop-app/             <-- Macroquad + nescore interactive runner and test harness
-│   ├── nes-core/                <-- 1:1 frame-accurate 6502 emulator port
-│   ├── bitboard-engine/         <-- Compact [u16; 20] representations & moves
-│   ├── solver-bot/              <-- Beam search, heuristics & path planner
-│   └── bench-suite/             <-- Perft suites, Criterion benchmarks
-└── src-tauri/                   <-- Tauri v2 IPC bridge and desktop entry (planned)
-└── ui/                          <-- Svelte / Canvas frontend (planned)
-````
+│   ├── PRD.md                     # this file
+│   ├── adr/                       # ADR 0001–0007
+│   ├── agents/                    # issue tracker, triage labels, domain-doc conventions
+│   └── level-30-survival-and-tetris-scoring/
+├── TetrisGYM/                     # reference ROM hack source & built tetris.nes
+└── crates/
+    ├── bitboard-engine/           # pure headless engine (no emulator deps)
+    ├── ai-agent/                  # MLP, evolution, benchmark, train/validate bins
+    └── desktop-app/               # Macroquad runner + bot planner + HUD
+```
 
 ### Module Specifications
 
-#### 4.1. `crates/desktop-app`
+#### 4.1. `crates/bitboard-engine`
 
-* **Role:** Interactive emulator front-end, live telemetry visualizer, and ground-truth validation harness.
+* **Role:** Deterministic NES bitboard simulation and movement validation.
+* **Board:** `struct BitBoard([u16; 20])`, playable columns in bits `0..=9`.
+* **Modules:**
+  * `board.rs` — collision physics, line clears, metrics (`usable_well_depth`, holes).
+  * `pieces.rs` — orientations, spawn table, type index.
+  * `prng.rs` — `NesRng` LFSR with ROM reroll/duplicate rules.
+  * `walk.rs` — Controller Walk: frame-timed `Left`/`Right`/`A`/`B`/`Down` to a target $(X, \text{orientation})$.
+  * `reachability.rs` — gravity, frames-per-row, danger height, legal-move filtering.
+  * `sim.rs` — headless `GameSimulator` with lock, line clear, top-out causes.
+
+#### 4.2. `crates/ai-agent`
+
+* **Role:** Neuroevolution placement policy and evaluation harness.
+* **Model:** `EvaluationMLP` — `INPUT_DIM=16`, `HIDDEN_1=16`, `OUTPUT_DIM=1` → 289 params (`model.rs`), hand-verified forward pass.
+* **Features / fitness:** hybrid well, danger, Tetris-readiness, lookahead-verified fitness (`features.rs`, `fitness.rs`).
+* **Evolution:** multi-seed population loop with tiered checkpointing (`evolution.rs`, `checkpoint.rs` — versioned payloads, legacy bias-layout conversion with output-equivalence tests).
+* **Bins:**
+  * `train` — headless train / observe / resume; writes `checkpoints/`, `training_log.jsonl`, `traces/` (gitignored).
+  * `validate` — level-30 held-out or `--drought` benchmark; reports median/worst pieces, lines, Tetrises, TRate, score, latency, planned≠actual mismatches.
+
+#### 4.3. `crates/desktop-app`
+
+* **Role:** Interactive emulator front-end, live bot, telemetry HUD.
 * **Features:**
-  * 60 FPS pixel-scaled PPU blit via Macroquad.
-  * Direct CPU RAM state reader (`src/state.rs`): Extracts game mode, play state, piece positions, DAS charge ($0..=16$), fall timer, drop speed, score, level, lines, and playfield metrics.
-  * In-game Catppuccin Macchiato diagnostic HUD overlay (`src/hud.rs`), toggleable via `H`.
+  * 60 FPS pixel-scaled PPU blit via Macroquad; `nescore` emulation.
+  * RAM state reader (`state.rs`): mode, DAS, board, score/lines.
+  * Bot planner (`bot.rs`): executable placements, fallback when preferred target is unreachable, PAD press synthesis.
+  * AI driver (`ai_driver.rs`): loads `checkpoints/best.bin` (or `latest.bin`) for live Neural AI play.
+  * Catppuccin Macchiato HUD (`hud.rs` / `ai_hud.rs`), toggle via `H`.
 
-#### 4.2. `crates/nes-core`
+### Planned (not built)
 
-* **Role:** Ground-truth deterministic simulator operating at 60 Hz frame ticks.
-* **State Machine:**
-* `Spawn`: Sets active tetromino, calculates ARE.
-* `Fall`: Decrements frame drop counter based on `fallSpeedTable`.
-* `Input`: Updates DAS counters and processes rotations.
-* `Lock`: Writes active piece blocks into the playfield array.
-* `LineClear`: Checks for complete rows; triggers 20-frame line clear animation delay if $\ge 1$ line cleared.
-
-
-* **Verification API:** Must support stepping frame-by-frame and loading input logs (e.g., recorded button sequences) to assert deterministic state replication against emulator traces.
-
-#### 4.3. `crates/bitboard-engine`
-
-* **Role:** High-speed calculation engine used by the solver.
-* **Board Representation:** `struct BitBoard([u16; 20])` where the 10 playable columns occupy bits `0..=9`.
-* **Piece Representation:** `struct BitPiece { rows: [u16; 4], width: u8, height: u8 }`.
-* **Key Operations:**
-* `collides(&self, piece: &BitPiece, x: i8, y: i8) -> bool`: Bitwise AND operation across overlapping rows (`(self.0[y + i] & (piece.rows[i] << x)) != 0`).
-* `place_and_clear(&mut self, piece: &BitPiece, x: i8, y: i8) -> u8`: Merges bits via bitwise OR, checks `row == 0x03FF`, clears rows branchlessly, and shifts down upper rows.
-
-
-
-#### 4.4. `crates/solver-bot`
-
-* **Role:** Real-time AI player and search tree evaluator.
-* **Pathfinder:** Determines if a target $(X, \text{orientation})$ is legally reachable from the spawn point given the current DAS state and gravity speed.
-* **Search Strategy:**
-* 2-ply lookahead: Current piece $\times$ Next piece preview ($\approx 35 \times 35 = 1,225$ total terminal states).
-* Pruning: Top-$K$ beam search ($K = 10$).
-
-
-* **Heuristic Scoring Vector:**
-
-$$\text{Score} = w_1 \cdot \text{AggregateHeight} + w_2 \cdot \text{Lines} + w_3 \cdot \text{Holes} + w_4 \cdot \text{Bumpiness} + w_5 \cdot \text{WellDepth}$$
-
-
-* *Holes:* Bitwise count of empty bits positioned beneath a set bit in each column.
-* *Bumpiness:* Sum of absolute differences between adjacent column surface heights.
-
-
-
-#### 4.5. `crates/bench-suite`
-
-* **Role:** Academic evaluation, regression testing, and hardware efficiency validation.
-* **Benchmarks:**
-* `perft(depth)`: Exhaustive generation of all legal piece placements to a set depth.
-* `collision_benchmark`: Naive 2D array collision vs. bitboard collision throughput.
-* `sim_speedrun`: Headless simulation speed (target: $>5,000$ games/minute without graphics).
-
-
-
-#### 4.6. `ui/` & `src-tauri/`
-
-* **Role:** Desktop presentation layer.
-* **Features:**
-* Authentic NES palette rendering and pixel font display.
-* Live overlay: Shows bot candidate evaluation scores and predicted placement ghosts.
-* Telemetry dashboard: Lines cleared, Tetris rate (efficiency), current NPS (nodes/sec evaluated), and CPU execution time per move (target: $<1.0\text{ ms}$).
-
-
+* Tauri v2 / Svelte shell (`src-tauri/`, `ui/`).
+* Standalone `nes-core` frame-accurate 6502 port (today the desktop app embeds `nescore`).
+* Separate `solver-bot` beam-search crate (superseded by the Evaluation MLP path; heuristic baselines live in fitness tests).
 
 ---
 
 ## 5. Phased Implementation Plan
 
-Agents working on this repository should implement the system in sequential, verifiable steps:
+### Phase 0: Ground truth & emulation testbed (`desktop-app`)
 
-### Phase 0: Ground Truth & Emulation Testbed (`desktop-app`)
+* [x] Boot `TetrisGYM` ROM in Macroquad harness with 1:1 60 FPS PPU blitting.
+* [x] Real-time RAM state reader (`state.rs`).
+* [x] In-game diagnostic HUD (`hud.rs`), toggle via `H`.
+* [x] Integration tests for RAM extraction and menu/live play.
 
-* [x] Boot `TetrisGYM` ROM in Macroquad desktop harness with 1:1 60 FPS PPU blitting.
-* [x] Real-time CPU RAM state reader (`src/state.rs`): DAS, active/next piece, playfield metrics, score, lines.
-* [x] In-game Catppuccin Macchiato diagnostic HUD (`src/hud.rs`), toggleable via `H`.
-* [x] Integration test suite verifying RAM extraction against running emulator states.
+### Phase 1: Core mechanics (`bitboard-engine`)
 
-### Phase 1: Core Mechanics Port (`nes-core`)
+* [x] `NesRng` LFSR + piece tables with ROM golden-trace parity.
+* [x] Piece orientations and spawn table.
+* [x] Headless simulator: gravity, lock, line clear, top-out classification.
+* [x] Unit + parity tests (rng_parity, sim, prng).
 
-* [ ] Inspect `TetrisGYM/src/` and extract PRNG tables and logic into `crates/nes-core/src/prng.rs`.
-* [ ] Implement orientation and piece tables (all 19 orientations from `tetriminoTypeFromOrientation`, `orientationTableX`, `orientationTableY`) in `crates/nes-core/src/pieces.rs`.
-* [ ] Implement the frame-based state machine (DAS counters, gravity drop table, ARE timer) in `crates/nes-core/src/game.rs`.
-* [ ] Write unit tests verifying that RNG sequences match known seed traces from real NES executions.
+### Phase 2: Bitboard engine & move generation (`bitboard-engine`)
 
-### Phase 2: Bitboard Engine & Move Generation (`bitboard-engine`)
+* [x] `[u16; 20]` collision and branchless clears.
+* [x] Reachability / Controller Walk validator (intermediate rotations, translations, gravity, lock timing).
+* [x] Level-29/30 walk tests (blocked rotation, wall-adjacent, deep well, late replan).
 
-* [ ] Define `BitBoard([u16; 20])` and bitwise collision operators.
-* [ ] Implement branchless row clearing and score updating.
-* [ ] Build the reachability validator: compute all reachable $(X, \text{rotation})$ positions taking DAS constraints into account.
-* [ ] Implement Criterion micro-benchmarks comparing bitboard operations against naive 2D arrays.
+### Phase 3: Policy & search (`ai-agent`)
 
-### Phase 3: Solver & Search Architecture (`solver-bot`)
+* [x] Feature extractors (height, holes, bumpiness, well, Tetris readiness, danger).
+* [x] Evaluation MLP with hand-computed inference tests.
+* [x] 2-ply lookahead restricted to executable placements (`fitness.rs`).
+* [x] Controller Walk translator (desktop PAD + bitboard `walk.rs` share semantics).
+* [x] Neuroevolution trainer with multi-seed fitness and checkpoint resume.
 
-* [ ] Implement the heuristic feature extractors (holes, bumpiness, aggregate height) using bit manipulation instructions (`trailing_zeros`, popcounts).
-* [ ] Build the 2-ply beam search evaluating Current Piece + Next Piece.
-* [ ] Implement the NES controller translator: converts target placement into exact frame-by-frame button inputs (`LEFT`, `RIGHT`, `A`, `B`, `NONE`).
+### Phase 4: Benchmarking & level-30 hardening
 
-### Phase 4: Headless Stress-Testing & Perft (`bench-suite`)
+* [x] Deterministic level-19/30 benchmarks with median/worst-case reporting.
+* [x] Held-out and drought-heavy seed suites (`validate --drought`).
+* [x] Planned vs actual placement mismatch telemetry (0 mismatches on final runs).
+* [x] Level-30 ticket plan T01–T07 complete — see [`docs/level-30-survival-and-tetris-scoring/`](level-30-survival-and-tetris-scoring/).
 
-* [ ] Write `perft` verification suite to guarantee zero state desynchronization.
-* [ ] Run a 100-game headless batch simulation from Level 19. Record lines cleared, survival distribution, and execution duration.
+### Phase 5: GUI shell & IPC (`src-tauri` + `ui`) — planned
 
-### Phase 5: GUI, Desktop Shell & IPC (`src-tauri` + `ui`)
-
-* [ ] Scaffold Tauri v2 workspace with a Canvas/Svelte frontend.
-* [ ] Set up a 60 FPS event loop over Tauri IPC channels passing board bitmasks and solver telemetry.
-* [ ] Add playback controls: Step Frame, Run Human Play, Run Bot Play, and Run Uncapped Benchmark.
+* [ ] Scaffold Tauri v2 workspace with Canvas/Svelte frontend.
+* [ ] 60 FPS event loop passing board bitmasks and solver telemetry.
+* [ ] Playback controls: step frame, human play, bot play, uncapped benchmark.
 
 ---
 
 ## 6. Acceptance Criteria
 
-1. **Determinism:** Given a fixed initial RNG seed and identical input stream, the Rust engine's board and score must match `TetrisGYM` step-for-step across 10,000 frames.
-2. **Speed & Efficiency:** The solver must evaluate 2-ply positions in $<2\text{ ms}$ on a single laptop CPU core without triggering continuous thermal throttling.
-3. **Bot Competence:** In headless simulation starting at Level 18/19, the bot must achieve an average score exceeding 500,000 points and maintain a Tetris rate $>60\%$.
-4. **Desktop Footprint:** The complete Tauri application must idle at $<1.5\%$ CPU and $<80\text{ MB}$ RAM on macOS/Linux/Windows.
+1. **Determinism:** Same RNG seed + input stream ⇒ matching board/score across simulator and ROM golden traces.
+2. **Speed:** Headless placement evaluation suitable for evolution sweeps; desktop bot present (placement latency currently ~35–41 ms — room to optimize vs 16.7 ms frame budget).
+3. **Bot competence:** Level-30 held-out candidate (gen 70) reaches median 600-piece cap, median score ~925k, worst-case reported — see [`T07-results.md`](level-30-survival-and-tetris-scoring/T07-results.md).
+4. **No regressions:** `cargo test --release` fully green.
+
+---
+
+## 7. Related Docs
+
+* [Level-30 Survival PRD (T01–T07, complete)](level-30-survival-and-tetris-scoring/PRD.md)
+* [T07 benchmark results](level-30-survival-and-tetris-scoring/T07-results.md)
+* [ADRs](adr/)
+* [Domain glossary](../CONTEXT.md)

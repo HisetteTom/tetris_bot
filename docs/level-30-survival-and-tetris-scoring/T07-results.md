@@ -4,14 +4,14 @@ Parent: [Level-30 Survival and Tetris Scoring PRD](PRD.md) · Ticket: [T07](T07-
 
 ## Selected checkpoint
 
-| Field | Value |
+| Path | Value |
 | --- | --- |
-| Path | `checkpoints/best.bin` |
+| Path | `checkpoints/best.bin` (removed after session; gitignored artifact) |
 | Gen | 70 |
 | Fitness | 17,370,314 |
 | Score / lines (train eval) | 17,647,540 / 1,399 |
 | Architecture | `INPUT_DIM=16, HIDDEN_1=16, OUTPUT_DIM=1` → 289 params |
-| Baseline | `checkpoints_backup_gen188/best.bin` (gen 178, fitness 26,273,174) |
+| Baseline | Pre-change backup, gen 178, fitness 26,273,174 |
 
 No fine-tuning resume was run: the candidate already dominates the baseline on survival and score (below), so T07's "stop when regression" condition does not require more training.
 
@@ -23,6 +23,7 @@ No fine-tuning resume was run: the candidate already dominates the baseline on s
 - Drought seeds (`--drought`, `DROUGHT_WINDOW=120`): `133, 516, 517, 551, 552, 586, 587, 621, 622, 656`
 - Baseline and candidate use identical seeds, caps, and metrics
 - Worst-case (no lucky-seed promotion) reported for every table; all runs had `planned≠actual: 0`
+- Checkpoint binaries and JSON traces were removed after the session; tables below are the durable record
 
 ## Held-out mode
 
@@ -40,9 +41,7 @@ No fine-tuning resume was run: the candidate already dominates the baseline on s
 | Median latency (µs) | 33,969 | 39,190 |
 | Cap reached (of 10) | 2 | 6 |
 
-Traces: `traces/level30_1790096683_validate.json` (baseline), `traces/level30_1790096875_validate.json` (candidate).
-
-Candidate per-seed: 5 seeds hit the 600-piece cap; worst seed 97 pieces / score 77,500. Baseline tops out via SpawnCollision on 8/10 seeds.
+Candidate per-seed: 6 seeds hit the 600-piece cap; worst seed 97 pieces / score 77,500. Baseline tops out via SpawnCollision on 8/10 seeds.
 
 ## Drought-heavy mode
 
@@ -59,8 +58,6 @@ Candidate per-seed: 5 seeds hit the 600-piece cap; worst seed 97 pieces / score 
 | Avg latency (µs) | 34,812 | 41,056 |
 | Median latency (µs) | 34,545 | 41,465 |
 | Cap reached (of 10) | 1 | 5 |
-
-Traces: `traces/level30_1790097199_validate.json` (baseline), `traces/level30_1790097097_validate.json` (candidate).
 
 ## Baseline vs candidate (summary)
 

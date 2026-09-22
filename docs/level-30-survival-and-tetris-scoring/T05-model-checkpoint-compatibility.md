@@ -25,9 +25,11 @@ Avoid full retraining if checkpoint conversion preserves behavior; otherwise run
 
 Both runs: level 30, cap 600, 10 held-out seeds (`40000, 51161, 62322, 7947, 19108, 30269, 41430, 52591, 63752, 9377`), `validate --release`.
 
-- **Baseline:** `checkpoints_backup_gen188/best.bin` (gen 178, fitness 26,273,174) — same-size pre-change backup that loads under the current `TOTAL_PARAMS=289` layout.
-- **Candidate:** `checkpoints/best.bin` (gen 70, fitness 17,370,314) — current post-change candidate.
-- **Not benchmarked:** `checkpoints/legacy/best.bin` (12,049 params) — different architecture, rejected by `CheckpointManager::load_checkpoint`; conversion tests in `checkpoint.rs` cover output equivalence instead.
+- **Baseline:** pre-change backup (gen 178, fitness 26,273,174) — same-size model that loads under the current `TOTAL_PARAMS=289` layout.
+- **Candidate:** post-change `best.bin` (gen 70, fitness 17,370,314) — selected for T07.
+- **Not benchmarked:** legacy checkpoint (12,049 params) — different architecture, rejected by `CheckpointManager::load_checkpoint`; conversion tests in `checkpoint.rs` cover output equivalence instead.
+
+*Checkpoint binaries and JSON traces were removed after the session (gitignored artifacts); the table below is the durable record.*
 
 | Metric | Baseline | Candidate |
 | --- | --- | --- |
@@ -41,8 +43,6 @@ Both runs: level 30, cap 600, 10 held-out seeds (`40000, 51161, 62322, 7947, 191
 | Avg latency (µs) | 34,328 | 38,236 |
 | Median latency (µs) | 33,969 | 39,190 |
 | planned≠actual | 0 | 0 |
-
-Traces: baseline `traces/level30_1790096683_validate.json`, candidate `traces/level30_1790096875_validate.json`.
 
 Baseline scores higher TRate but tops out early (median 170 pieces); candidate survives to the piece cap on the median seed. Candidate is the selected checkpoint for T07.
 

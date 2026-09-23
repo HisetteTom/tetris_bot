@@ -15,6 +15,25 @@ thread_local! {
 pub const FULL_ROW: u16 = 0x03FF;
 pub const WELL_COL: usize = 9;
 
+/// All board metrics used by HandPrior + FeatureExtractor, computed in one pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoardStats {
+    pub heights: [u8; 10],
+    pub col_holes: [u8; 10],
+    pub col_covered: [u8; 10],
+    pub holes: u16,
+    pub hole_depth: u16,
+    pub aggregate_height: u16,
+    pub max_height: u8,
+    pub bumpiness: u16,
+    pub row_transitions: u16,
+    pub col_transitions: u16,
+    pub cumulative_wells: u16,
+    pub well_clean: bool,
+    pub ready_rows: u8,
+    pub usable_well_depth: u8,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BitBoard(pub [u16; 20]);
 
@@ -177,9 +196,8 @@ impl BitBoard {
                 }
                 continue;
             }
-            let well_gap = filled != FULL_ROW
-                && filled.count_ones() == 9
-                && (row & (1 << WELL_COL)) == 0;
+            let well_gap =
+                filled != FULL_ROW && filled.count_ones() == 9 && (row & (1 << WELL_COL)) == 0;
             if well_gap {
                 started = true;
                 depth += 1;
@@ -385,6 +403,118 @@ impl BitBoard {
             }
         }
         depth
+    }
+
+    /// Single pass over the board producing every scalar/column metric used by
+    /// scoring and feature extraction (heights, holes, transitions, wells, …).
+    #[inline]
+    pub fn stats(&self) -> BoardStats {
+        let mut heights = [0u8; 10];
+        let mut col_holes = [0u8; 10];
+        let mut col_covered = [0u8; 10];
+        let mut holes: u16 = 0;
+        let mut hole_depth: u16 = 0;
+        let mut row_transitions: u16 = 0;
+        let mut well_covered = false;
+        let mut well_clean = true;
+        let mut ready_rows: u8 = 0;
+
+        for &row in &self.0 {
+            let padded = 1u16 | ((row & FULL_ROW) << 1) | (1u16 << 11);
+            let diff = (padded ^ (padded >> 1)) & 0x07FF;
+            row_transitions += diff.count_ones() as u16;
+
+            if row & (1 << WELL_COL) != 0 {
+                well_covered = true;
+            } else if well_covered {
+                well_clean = false;
+            }
+
+            let filled = row & FULL_ROW;
+            if filled.count_ones() == 9 && (row & (1 << WELL_COL)) == 0 {
+                ready_rows = ready_rows.saturating_add(1);
+            }
+        }
+
+        for col in 0..10 {
+            let bit = 1u16 << col;
+            let mut covered = false;
+            let mut blocks_above = 0u8;
+            for &row in &self.0 {
+                if row & bit != 0 {
+                    covered = true;
+                    blocks_above = blocks_above.saturating_add(1);
+                } else if covered {
+                    col_holes[col] = col_holes[col].saturating_add(1);
+                    holes += 1;
+                    col_covered[col] = col_covered[col].saturating_add(blocks_above);
+                    hole_depth = hole_depth.saturating_add(blocks_above as u16);
+                }
+            }
+        }
+
+        // Heights: topmost filled row per column.
+        for col in 0..10 {
+            let bit = 1u16 << col;
+            for (row, &bits) in self.0.iter().enumerate() {
+                if bits & bit != 0 {
+                    heights[col] = (20 - row) as u8;
+                    break;
+                }
+            }
+        }
+
+        let aggregate_height: u16 = heights.iter().map(|&h| h as u16).sum();
+        let max_height = heights.into_iter().max().unwrap_or(0);
+        let mut bumpiness: u16 = 0;
+        for w in heights.windows(2) {
+            bumpiness += (w[0] as i16 - w[1] as i16).unsigned_abs();
+        }
+
+        let mut col_transitions: u16 = 0;
+        let mut cumulative_wells: u16 = 0;
+        for (col, &h) in heights.iter().enumerate() {
+            let left_h = if col == 0 { 20 } else { heights[col - 1] };
+            let right_h = if col == 9 { 20 } else { heights[col + 1] };
+            let min_n = left_h.min(right_h);
+            if min_n > h {
+                let d = (min_n - h) as u16;
+                cumulative_wells += d * (d + 1) / 2;
+            }
+
+            let hsz = h as usize;
+            if hsz == 0 {
+                continue;
+            }
+            let start_row = 20 - hsz;
+            for r in start_row..19 {
+                let curr = (self.0[r] >> col) & 1;
+                let next = (self.0[r + 1] >> col) & 1;
+                if curr != next {
+                    col_transitions += 1;
+                }
+            }
+            if (self.0[19] >> col) & 1 == 0 {
+                col_transitions += 1;
+            }
+        }
+
+        BoardStats {
+            heights,
+            col_holes,
+            col_covered,
+            holes,
+            hole_depth,
+            aggregate_height,
+            max_height,
+            bumpiness,
+            row_transitions,
+            col_transitions,
+            cumulative_wells,
+            well_clean,
+            ready_rows,
+            usable_well_depth: self.usable_well_depth(),
+        }
     }
 
     /// Render ASCII representation of board for logging / death snapshots.

@@ -1,10 +1,10 @@
 //! Parallel evolutionary training across multicore CPU threads via Rayon.
 
+use rand::rngs::StdRng;
+use rand::SeedableRng;
+use rayon::prelude::*;
 use std::path::Path;
 use std::time::Instant;
-use rand::SeedableRng;
-use rand::rngs::StdRng;
-use rayon::prelude::*;
 
 use crate::checkpoint::{CheckpointManager, CheckpointPayload, GenerationMetric};
 use crate::fitness::{FitnessConfig, FitnessEvaluator};
@@ -113,12 +113,8 @@ impl Population {
             .par_iter()
             .enumerate()
             .map(|(idx, model)| {
-                let (fitness, stats) = FitnessEvaluator::evaluate_multi_seed(
-                    model,
-                    start_level,
-                    &seeds,
-                    &fitness_cfg,
-                );
+                let (fitness, stats) =
+                    FitnessEvaluator::evaluate_multi_seed(model, start_level, &seeds, &fitness_cfg);
                 (idx, fitness, stats)
             })
             .collect();
@@ -178,9 +174,13 @@ impl Population {
                 self.best_fitness,
                 self.best_score,
                 self.best_lines,
-                self.individuals.iter().map(|ind| ind.weights.clone()).collect(),
+                self.individuals
+                    .iter()
+                    .map(|ind| ind.weights.clone())
+                    .collect(),
             );
-            let _ = CheckpointManager::save_checkpoint(log_base.join("checkpoints/best.bin"), &payload);
+            let _ =
+                CheckpointManager::save_checkpoint(log_base.join("checkpoints/best.bin"), &payload);
             let _ = CheckpointManager::write_death_snapshot(
                 log_base.join(format!("traces/gen_{:04}_record.txt", gen)),
                 gen,
@@ -189,16 +189,22 @@ impl Population {
         }
 
         // Periodic checkpoint
-        if gen % 10 == 0 || is_new_record {
+        if gen.is_multiple_of(10) || is_new_record {
             let payload = CheckpointPayload::new(
                 gen,
                 self.best_model.clone(),
                 self.best_fitness,
                 self.best_score,
                 self.best_lines,
-                self.individuals.iter().map(|ind| ind.weights.clone()).collect(),
+                self.individuals
+                    .iter()
+                    .map(|ind| ind.weights.clone())
+                    .collect(),
             );
-            let _ = CheckpointManager::save_checkpoint(log_base.join("checkpoints/latest.bin"), &payload);
+            let _ = CheckpointManager::save_checkpoint(
+                log_base.join("checkpoints/latest.bin"),
+                &payload,
+            );
         }
 
         // 4. Reproduce: Elites + Crossover + Gaussian Mutation
@@ -223,7 +229,11 @@ impl Population {
                 &self.individuals[p2_idx],
                 &mut rng,
             );
-            child.mutate(&mut rng, self.config.mutation_rate, self.config.mutation_sigma);
+            child.mutate(
+                &mut rng,
+                self.config.mutation_rate,
+                self.config.mutation_sigma,
+            );
             new_pop.push(child);
         }
 

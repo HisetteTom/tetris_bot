@@ -44,6 +44,8 @@ Both runs: level 30, cap 600, 10 held-out seeds (`40000, 51161, 62322, 7947, 191
 | Median latency (µs) | 33,969 | 39,190 |
 | planned≠actual | 0 | 0 |
 
+> **Latency figures above predate the 2026-09-23 placement-path optimization pass** and were measured on the pre-optimization code with the gen-70 checkpoint. Current validate latency is ~2–4.3 ms at L19/L30 (performance profile); see [`docs/perf/PERF.md`](../perf/PERF.md). The survival/score/TRate figures are unaffected.
+
 Baseline scores higher TRate but tops out early (median 170 pieces); candidate survives to the piece cap on the median seed. Candidate is the selected checkpoint for T07.
 
 ## Status: complete

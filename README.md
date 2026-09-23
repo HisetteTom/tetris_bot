@@ -25,6 +25,13 @@ Test suite (release required for L19/L30 benchmarks):
 cargo test --release
 ```
 
+Performance (latency budgets, flamegraph, micro-benchmarks, and the evaluated
+fast-walk path): see [`docs/perf/PERF.md`](docs/perf/PERF.md). Profile with
+`scripts/profile.sh` (needs `perf`); micro-bench with
+`cargo bench -p ai-agent --bench hotpath`. The `validate` binary also accepts an
+experimental `--fast-walk` flag (off by default) — see PERF.md for why it is not
+enabled.
+
 ## Controls
 
 Key mappings support both QWERTY and AZERTY layouts:
@@ -70,6 +77,7 @@ Tetris_bot/
 | Doc | Purpose |
 | --- | --- |
 | [`docs/PRD.md`](docs/PRD.md) | Vision, architecture, phased plan, acceptance criteria |
+| [`docs/perf/PERF.md`](docs/perf/PERF.md) | Placement-path performance: budgets, phases, flamegraph findings, fast-walk A/B |
 | [`docs/level-30-survival-and-tetris-scoring/`](docs/level-30-survival-and-tetris-scoring/) | Level-30 survival / scoring PRD, T01–T07 (all complete), benchmark results |
 | [`docs/adr/`](docs/adr/) | Architecture decision records |
 | [`CONTEXT.md`](CONTEXT.md) | Domain glossary |

@@ -3,9 +3,9 @@
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
-use bitboard_engine::board::BitBoard;
 use crate::features::FeatureExtractor;
 use crate::hand_prior::HandPrior;
+use bitboard_engine::board::BitBoard;
 
 pub const INPUT_DIM: usize = 70;
 pub const HIDDEN_1: usize = 64;
@@ -67,45 +67,44 @@ impl EvaluationMLP {
 
     #[inline]
     pub fn forward(&self, x: &[f32; INPUT_DIM]) -> f32 {
-        // Layer 1: INPUT_DIM (70) -> HIDDEN_1 (64)
+        let w = &self.weights;
+
+        // Layer 1: INPUT_DIM (70) -> HIDDEN_1 (64), row-major weight blocks.
         let mut h1 = [0.0f32; HIDDEN_1];
-        let mut idx = 0;
         for (i, activation) in h1.iter_mut().enumerate() {
-            let mut sum = 0.0f32;
-            let w_slice = &self.weights[idx..(idx + INPUT_DIM)];
-            idx += INPUT_DIM;
-            for j in 0..INPUT_DIM {
-                sum += x[j] * w_slice[j];
-            }
-            sum += self.weights[L1_WEIGHTS + i];
-            // LeakyReLU activation
-            *activation = if sum > 0.0 { sum } else { 0.01 * sum };
+            let row = &w[i * INPUT_DIM..(i + 1) * INPUT_DIM];
+            // Unrolled-friendly: LLVM auto-vectorizes this zip-mul-add.
+            let sum: f32 = x.iter().zip(row.iter()).map(|(a, b)| a * b).sum();
+            *activation = {
+                let s = sum + w[L1_WEIGHTS + i];
+                if s > 0.0 {
+                    s
+                } else {
+                    0.01 * s
+                }
+            };
         }
 
         // Layer 2: HIDDEN_1 (64) -> HIDDEN_2 (32)
         let mut h2 = [0.0f32; HIDDEN_2];
-        idx = L1_END;
+        let l2_base = L1_END;
         for (i, activation) in h2.iter_mut().enumerate() {
-            let mut sum = 0.0f32;
-            let w_slice = &self.weights[idx..(idx + HIDDEN_1)];
-            idx += HIDDEN_1;
-            for j in 0..HIDDEN_1 {
-                sum += h1[j] * w_slice[j];
-            }
-            sum += self.weights[L1_END + L2_WEIGHTS + i];
-            // LeakyReLU activation
-            *activation = if sum > 0.0 { sum } else { 0.01 * sum };
+            let row = &w[l2_base + i * HIDDEN_1..l2_base + (i + 1) * HIDDEN_1];
+            let sum: f32 = h1.iter().zip(row.iter()).map(|(a, b)| a * b).sum();
+            *activation = {
+                let s = sum + w[l2_base + L2_WEIGHTS + i];
+                if s > 0.0 {
+                    s
+                } else {
+                    0.01 * s
+                }
+            };
         }
 
-        // Layer 3: HIDDEN_2 (32) -> OUTPUT_DIM (1)
-        idx = L2_END;
-        let mut out = 0.0f32;
-        let w_slice = &self.weights[idx..(idx + HIDDEN_2)];
-        for (activation, weight) in h2.iter().zip(w_slice) {
-            out += activation * weight;
-        }
-        out += self.weights[L2_END + L3_WEIGHTS];
-
+        // Layer 3: HIDDEN_2 (32) -> 1
+        let l3 = &w[L2_END..L2_END + HIDDEN_2];
+        let mut out: f32 = h2.iter().zip(l3.iter()).map(|(a, b)| a * b).sum();
+        out += w[L2_END + L3_WEIGHTS];
         out
     }
 

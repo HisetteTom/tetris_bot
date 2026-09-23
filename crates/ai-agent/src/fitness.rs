@@ -1,12 +1,12 @@
 //! Multi-signal fitness scoring and game rollout evaluation.
 
+use crate::features::FeatureExtractor;
+use crate::hand_prior::HandPrior;
+use crate::model::EvaluationMLP;
 use bitboard_engine::board::BitBoard;
 use bitboard_engine::reachability::danger_height;
 use bitboard_engine::sim::{GameSimulator, GameStats};
 use bitboard_engine::walk::spawn_anchor;
-use crate::features::FeatureExtractor;
-use crate::hand_prior::HandPrior;
-use crate::model::EvaluationMLP;
 
 pub const SHORTLIST_K1: usize = 10;
 pub const SHORTLIST_K2: usize = 8;
@@ -44,6 +44,20 @@ impl FitnessEvaluator {
         level: u8,
         model: &EvaluationMLP,
     ) -> f32 {
+        Self::best_next_score_timed(board, next_piece, level, model, None)
+    }
+
+    /// Same as [`best_next_score`]; optionally accumulates phase timings.
+    #[inline]
+    pub fn best_next_score_timed(
+        board: &BitBoard,
+        next_piece: u8,
+        level: u8,
+        model: &EvaluationMLP,
+        mut phases: Option<&mut crate::phase::PhaseUs>,
+    ) -> f32 {
+        use bitboard_engine::BoardStats;
+
         let orientations = match bitboard_engine::pieces::orientations_for(next_piece) {
             Some(o) => o,
             None => return -100.0,
@@ -55,7 +69,10 @@ impl FitnessEvaluator {
             y: anchor.y,
         };
 
-        let mut scored = Vec::with_capacity(36);
+        let mut scored: Vec<(f32, BitBoard, u8, BoardStats)> = Vec::with_capacity(36);
+
+        let t_enum = std::time::Instant::now();
+        let mut t_prior = 0u64;
         for &orient in orientations {
             let c = match bitboard_engine::pieces::cells(orient) {
                 Some(c) => c,
@@ -65,34 +82,60 @@ impl FitnessEvaluator {
                 if let Some(y) = board.landing(&c, x) {
                     if bitboard_engine::reachability::is_reachable(level, &reach, orient, x, y) {
                         let (resulting_board, lines_cleared) = board.place(&c, x, y);
-                        let prior = HandPrior::evaluate(&resulting_board, lines_cleared, level);
-                        scored.push((prior, resulting_board, lines_cleared));
+                        let t0 = std::time::Instant::now();
+                        let stats = resulting_board.stats();
+                        let prior = HandPrior::evaluate_with(&stats, lines_cleared, level);
+                        t_prior += t0.elapsed().as_micros() as u64;
+                        scored.push((prior, resulting_board, lines_cleared, stats));
                     }
                 }
             }
         }
+        let enum_us = t_enum.elapsed().as_micros() as u64;
 
         if scored.is_empty() {
+            if let Some(p) = phases.as_deref_mut() {
+                p.lookahead_us += enum_us + t_prior;
+            }
             return -100.0;
         }
 
         scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
-        scored
-            .into_iter()
-            .take(SHORTLIST_K2)
-            .map(|(prior, resulting_board, lines_cleared)| {
-                let f = FeatureExtractor::extract(
-                    &resulting_board,
-                    board,
-                    lines_cleared,
-                    next_piece,
-                    None, // Second ply has unknown next piece
-                    level,
-                );
-                prior + model.forward(&f)
-            })
-            .fold(f32::NEG_INFINITY, f32::max)
+        let mut t_extract = 0u64;
+        let mut t_forward = 0u64;
+        let mut best = f32::NEG_INFINITY;
+        for (prior, resulting_board, lines_cleared, stats) in scored.into_iter().take(SHORTLIST_K2)
+        {
+            let t0 = std::time::Instant::now();
+            let f = FeatureExtractor::extract_with(
+                &stats,
+                &resulting_board,
+                board,
+                lines_cleared,
+                next_piece,
+                None, // Second ply has unknown next piece
+                level,
+            );
+            t_extract += t0.elapsed().as_micros() as u64;
+            let t1 = std::time::Instant::now();
+            let score = prior + model.forward(&f);
+            t_forward += t1.elapsed().as_micros() as u64;
+            if score > best {
+                best = score;
+            }
+        }
+
+        if let Some(p) = phases {
+            // Disjoint: enum+prior land in their buckets; extract/forward too;
+            // lookahead = only the non-feature/mlp overhead (enum+prior+sort).
+            p.enumerate_us += enum_us;
+            p.prior_us += t_prior;
+            p.extract_us += t_extract;
+            p.forward_us += t_forward;
+            p.lookahead_us += enum_us + t_prior;
+        }
+        best
     }
 
     /// Play a single deterministic game using residual scoring with top-K 2-ply lookahead.
@@ -117,8 +160,7 @@ impl FitnessEvaluator {
                 .iter()
                 .enumerate()
                 .map(|(i, m)| {
-                    let prior =
-                        HandPrior::evaluate(&m.resulting_board, m.lines_cleared, sim.level);
+                    let prior = HandPrior::evaluate(&m.resulting_board, m.lines_cleared, sim.level);
                     (i, prior)
                 })
                 .collect();
@@ -142,7 +184,6 @@ impl FitnessEvaluator {
                 let score2 =
                     Self::best_next_score(&m.resulting_board, sim.next_piece, sim.level, model);
                 let total_score = score1 + 0.5 * score2;
-
                 if total_score > best_val {
                     best_val = total_score;
                     best_idx = i;
@@ -196,27 +237,31 @@ impl FitnessEvaluator {
             0.0
         };
 
-        let unspent_well_penalty = if max_h >= danger_h
-            && stats.final_board.usable_well_depth() >= 3
-        {
-            4000.0
+        let unspent_well_penalty =
+            if max_h >= danger_h && stats.final_board.usable_well_depth() >= 3 {
+                4000.0
+            } else {
+                0.0
+            };
+
+        let readiness_waste_penalty = stats.readiness_spent as f32 * 250.0;
+
+        let final_h = stats.final_board.heights();
+        let center_h = final_h[3].max(final_h[4]).max(final_h[5]);
+        let outer_h = final_h[0].max(final_h[1]).max(final_h[7]).max(final_h[8]);
+        let center_spire_penalty = if center_h > outer_h + 1 {
+            (center_h - outer_h - 1) as f32 * 400.0
         } else {
             0.0
         };
 
-        let readiness_waste_penalty = stats.readiness_spent as f32 * 250.0;
-
-        (score_part
-            + tetris_part
-            + line_part
-            + piece_part
-            + survival_floor
-            + tetris_rate_bonus
+        (score_part + tetris_part + line_part + piece_part + survival_floor + tetris_rate_bonus
             - hole_part
             - bump_part
             - height_danger_penalty
             - unspent_well_penalty
-            - readiness_waste_penalty)
+            - readiness_waste_penalty
+            - center_spire_penalty)
             .max(1.0)
     }
 

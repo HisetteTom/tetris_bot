@@ -12,6 +12,9 @@ rayon = "1.10"
 rand = "0.8"
 ctrlc = "3.5.2"
 
+[dev-dependencies]
+criterion = "0.5"
+
 [[bin]]
 name = "train"
 path = "src/bin/train.rs"
@@ -19,3 +22,7 @@ path = "src/bin/train.rs"
 [[bin]]
 name = "validate"
 path = "src/bin/validate.rs"
+
+[[bench]]
+name = "hotpath"
+harness = false

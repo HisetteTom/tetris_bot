@@ -8,3 +8,6 @@ checkpoints/
 checkpoints_backup/
 checkpoints_backup_gen188/
 traces/
+perf.data
+perf.data.old
+flamegraph.svg

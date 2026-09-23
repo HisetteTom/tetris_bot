@@ -2,6 +2,7 @@
 
 use crate::bot::Plan;
 use crate::hud::palette;
+use ai_agent::PhaseUs;
 use macroquad::prelude::*;
 
 #[allow(dead_code)]
@@ -16,6 +17,7 @@ pub struct AiTelemetry {
     pub chosen_score: f32,
     pub latency_us: u128,
     pub active_driver: &'static str,
+    pub phases: PhaseUs,
 }
 
 pub fn render_ai_hud(telemetry: &AiTelemetry, bot_plan: Option<Plan>, visible: bool) {
@@ -122,8 +124,29 @@ pub fn render_ai_hud(telemetry: &AiTelemetry, bot_plan: Option<Plan>, visible: b
         palette::BLUE,
     );
 
+    // Row 3b: Phase breakdown (desktop latency budgeting)
+    let r3b_y = r3_y + 24.0;
+    let p = &telemetry.phases;
+    draw_text(
+        &format!(
+            "enum {} · prior {} · feat {}",
+            p.enumerate_us, p.prior_us, p.extract_us
+        ),
+        content_x,
+        r3b_y,
+        16.0,
+        palette::SUBTEXT0,
+    );
+    draw_text(
+        &format!("mlp {} · look {} µs", p.forward_us, p.lookahead_us),
+        content_x + 250.0,
+        r3b_y,
+        16.0,
+        palette::SUBTEXT0,
+    );
+
     // Divider
-    let div_y = r3_y + 14.0;
+    let div_y = r3b_y + 14.0;
     draw_line(
         content_x,
         div_y,

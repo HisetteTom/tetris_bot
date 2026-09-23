@@ -114,6 +114,41 @@ pub fn is_reachable(level: u8, reach: &Reach, orientation: u8, x: i8, landing_y:
     cost == 0 || (cost as i32 + 2) <= avail
 }
 
+/// Check if the piece's lateral path from `reach` to `(target_ori, target_x)`
+/// is physically clear of collision with intermediate stack columns on `board`.
+#[inline]
+pub fn is_trajectory_clear(
+    level: u8,
+    board: &BitBoard,
+    reach: &Reach,
+    target_ori: u8,
+    target_x: i8,
+) -> bool {
+    let (rot, _) = rot_taps(reach.orientation, target_ori);
+    let cols = (target_x - reach.x).abs();
+    let steps = rot.max(cols as u8);
+    if steps == 0 {
+        return true;
+    }
+
+    let dx_sign = (target_x - reach.x).signum();
+    let fpr = frames_per_row(level) as i32;
+
+    for s in 1..=steps {
+        let cur_x = reach.x + (s as i8).min(cols) * dx_sign;
+        let cur_ori = intermediate_orientation(reach.orientation, target_ori, s);
+        let frames = (s as i32) * 2;
+        let cur_y = reach.y + (frames / fpr) as i8;
+
+        if let Some(cells) = pieces::cells(cur_ori) {
+            if board.collides(&cells, cur_x, cur_y) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Controller inputs held for one emulated frame.
 ///
 /// The ROM acts on the *newly-pressed* edge of each button: a press frame must
@@ -212,9 +247,8 @@ impl From<Frame> for Inputs {
 pub fn valid_position(board: &BitBoard, orientation: u8, x: i8, y: i8) -> bool {
     (0..20).contains(&y)
         && (-2..12).contains(&x)
-        && pieces::cells(orientation).is_some_and(|c| {
-            c.iter().all(|&(_, dy)| y + dy >= -2) && !board.collides(&c, x, y)
-        })
+        && pieces::cells(orientation)
+            .is_some_and(|c| c.iter().all(|&(_, dy)| y + dy >= -2) && !board.collides(&c, x, y))
 }
 pub fn step_piece(
     level: u8,
@@ -354,7 +388,19 @@ mod step_tests {
     #[test]
     fn down_returns_invalid() {
         assert_eq!(
-            step_piece(9, &EMPTY, 0x12, 5, 3, 0, 0, Inputs { down: true, ..Inputs::default() }),
+            step_piece(
+                9,
+                &EMPTY,
+                0x12,
+                5,
+                3,
+                0,
+                0,
+                Inputs {
+                    down: true,
+                    ..Inputs::default()
+                }
+            ),
             StepOutcome::Invalid
         );
     }
@@ -416,6 +462,30 @@ mod step_tests {
 
         let out1 = step_piece(9, &EMPTY, 0x12, 5, 19, 0, 5, Inputs::default());
         assert_eq!(out1, StepOutcome::Locked(0x12, 5, 19));
+    }
+
+    #[test]
+    fn tall_center_spire_blocks_trajectory_at_level_29() {
+        let mut board = BitBoard::empty();
+        // Place a tall spire at column 4 from row 2 down to row 19 (height 18)
+        for row in 2..20 {
+            board.0[row] = 1 << 4;
+        }
+
+        let reach = Reach {
+            orientation: 0x02, // T piece at spawn (5, 0)
+            x: 5,
+            y: 0,
+        };
+
+        // Trying to reach column 1:
+        // Col 1 landing is at row 19 (depth available = 19 frames).
+        assert!(is_reachable(29, &reach, 0x02, 1, 19));
+        // But trajectory is blocked by the spire at column 4!
+        assert!(!is_trajectory_clear(29, &board, &reach, 0x02, 1));
+
+        // Column 7 (moving right) is unobstructed
+        assert!(is_trajectory_clear(29, &board, &reach, 0x02, 7));
     }
 
     #[test]

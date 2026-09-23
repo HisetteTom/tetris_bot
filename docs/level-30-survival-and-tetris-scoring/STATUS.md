@@ -38,3 +38,18 @@ None — session closed as above.
 - Do **not** launch multiple long `validate` runs in parallel (cargo file-lock blocks them).
 - Debug builds too slow for benchmarks; always `--release`.
 - Checkpoints/traces are gitignored training artifacts — recreate with `train`, don't commit.
+
+## Performance pass (2026-09-23)
+
+A separate placement-path optimization pass ran after the ticket plan closed; it
+is **not** part of the T01–T07 completion above. Full write-up:
+[`docs/perf/PERF.md`](../perf/PERF.md).
+
+- End-to-end validate (performance profile, cap 600 × 10, `best.bin`):
+  L30 ~3546 → ~2000 µs, L19 ~7471 → ~4298 µs (~1.75×), scores byte-identical.
+- `perf report` found SipHash on the BFS `seen` key at ~39% self-time (L19);
+  packing the key to `u32` + an inline FxHasher cut L19 `enum` ~15%.
+- Tier-1 "fast-walk" path (kinematic scoring + BFS only the winner) implemented
+  behind `--fast-walk` and **not adopted** — it drifts decisions and the speed
+  win is marginal: [`ADR-0009`](../adr/0009-fast-walk-placement-path-not-adopted.md).
+- Profiler artifacts (`perf.data`, `flamegraph.svg`) are gitignored.

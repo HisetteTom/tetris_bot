@@ -133,7 +133,9 @@ impl CheckpointManager {
         } else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
-                format!("legacy checkpoint rejected: expected {CURRENT_ARCH} v{CHECKPOINT_VERSION}"),
+                format!(
+                    "legacy checkpoint rejected: expected {CURRENT_ARCH} v{CHECKPOINT_VERSION}"
+                ),
             ));
         };
 
@@ -225,14 +227,7 @@ mod tests {
     fn unknown_or_v1_checkpoint_version_is_rejected() {
         let mut rng = StdRng::seed_from_u64(3);
         let model = EvaluationMLP::new_random(&mut rng);
-        let payload = CheckpointPayload::new(
-            1,
-            model.clone(),
-            1.0,
-            1,
-            1,
-            vec![model.weights],
-        );
+        let payload = CheckpointPayload::new(1, model.clone(), 1.0, 1, 1, vec![model.weights]);
 
         let temp_dir = std::env::temp_dir().join("tetris_test_bad_version_v2.bin");
         let mut bytes = CHECKPOINT_MAGIC.to_vec();
@@ -240,8 +235,7 @@ mod tests {
         bytes.extend_from_slice(&bincode::serialize(&payload).expect("serialize succeeds"));
         fs::write(&temp_dir, &bytes).expect("fixture write succeeds");
 
-        let err =
-            CheckpointManager::load_checkpoint(&temp_dir).expect_err("v1 version rejected");
+        let err = CheckpointManager::load_checkpoint(&temp_dir).expect_err("v1 version rejected");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         let _ = fs::remove_file(temp_dir);
     }
@@ -256,7 +250,9 @@ mod tests {
         let temp_dir = std::env::temp_dir().join("tetris_test_invalid_save_v2.bin");
         let mut payload = CheckpointPayload::new(
             1,
-            EvaluationMLP { weights: short.clone() },
+            EvaluationMLP {
+                weights: short.clone(),
+            },
             1.0,
             1,
             1,

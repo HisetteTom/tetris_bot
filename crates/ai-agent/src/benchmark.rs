@@ -6,6 +6,7 @@
 //! The report separates *cap reached* (still alive at `max_pieces`) from
 //! *game over* so a simulator cap can never masquerade as survival.
 
+use bitboard_engine::board::BitBoard;
 use bitboard_engine::pieces::SPAWN_TABLE;
 use bitboard_engine::prng::NesRng;
 use bitboard_engine::sim::{GameSimulator, LockResult, MoveCandidate};
@@ -15,6 +16,7 @@ use crate::features::FeatureExtractor;
 use crate::fitness::{FitnessEvaluator, SHORTLIST_K1};
 use crate::hand_prior::HandPrior;
 use crate::model::EvaluationMLP;
+use crate::phase::PhaseUs;
 
 /// Spawn orientation ID of the I-piece (last entry of `SPAWN_TABLE`).
 pub const I_PIECE_ID: u8 = SPAWN_TABLE[6];
@@ -103,8 +105,11 @@ pub struct SeedResult {
     pub score: u32,
     pub final_level: u8,
     pub avg_placement_latency_us: f64,
+    pub phase: PhaseUs,
     pub top_out: TopOutCause,
     pub placement_mismatches: usize,
+    /// Placements where the kinematic winner had no exact walk (fast-walk only).
+    pub fallbacks: usize,
     pub placements: Vec<PlacementRecord>,
 }
 
@@ -123,7 +128,10 @@ pub struct BenchmarkReport {
     pub worst_score: u32,
     pub avg_placement_latency_us: f64,
     pub median_placement_latency_us: f64,
+    /// Average per-placement phase breakdown (µs).
+    pub avg_phases: PhaseUs,
     pub total_mismatches: usize,
+    pub total_fallbacks: usize,
     pub per_seed: Vec<SeedResult>,
 }
 
@@ -131,12 +139,18 @@ pub struct Benchmark {
     pub max_pieces_cap: u32,
     /// Keep every placement record (verbose) or only mismatches (default).
     pub keep_all_placements: bool,
+    /// Kinematic enumerate + frame-exact walk for the winner only (Tier 1).
+    /// `false` = full BFS enumeration for every landing (parity-exact default).
+    pub fast_walk: bool,
 }
 
 struct Rollout {
     stats: bitboard_engine::sim::GameStats,
     records: Vec<PlacementRecord>,
     latency_total_us: u64,
+    phase: PhaseUs,
+    placements: u32,
+    fallbacks: usize,
     top_out: TopOutCause,
     mismatches: usize,
 }
@@ -146,7 +160,76 @@ impl Benchmark {
         Self {
             max_pieces_cap,
             keep_all_placements: false,
+            fast_walk: false,
         }
+    }
+
+    /// Enable the fast-walk path: score kinematically, then plan the exact walk
+    /// only for the chosen placement. Falls back to full enumeration when the
+    /// winner is not physically executable.
+    #[must_use]
+    pub fn with_fast_walk(mut self, on: bool) -> Self {
+        self.fast_walk = on;
+        self
+    }
+
+    /// Prior-sort, shortlist by `SHORTLIST_K1`, and score with the MLP + 2-ply
+    /// lookahead. Returns the best candidate's index and folds scoring time into
+    /// `local`.
+    fn select_best(
+        moves: &[MoveCandidate],
+        board: &BitBoard,
+        piece: u8,
+        next: u8,
+        level: u8,
+        model: &EvaluationMLP,
+        local: &mut PhaseUs,
+    ) -> usize {
+        let t_prior = std::time::Instant::now();
+        let mut ranked: Vec<(usize, f32)> = moves
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                (
+                    i,
+                    HandPrior::evaluate(&m.resulting_board, m.lines_cleared, level),
+                )
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        local.prior_us += t_prior.elapsed().as_micros() as u64;
+
+        let mut best_idx = 0;
+        let mut best_val = f32::NEG_INFINITY;
+        for (i, prior1) in ranked.into_iter().take(SHORTLIST_K1) {
+            let m = &moves[i];
+            let t_ex = std::time::Instant::now();
+            let features = FeatureExtractor::extract(
+                &m.resulting_board,
+                board,
+                m.lines_cleared,
+                piece,
+                Some(next),
+                level,
+            );
+            local.extract_us += t_ex.elapsed().as_micros() as u64;
+            let t_fw = std::time::Instant::now();
+            let score1 = prior1 + model.forward(&features);
+            local.forward_us += t_fw.elapsed().as_micros() as u64;
+            let score2 = FitnessEvaluator::best_next_score_timed(
+                &m.resulting_board,
+                next,
+                level,
+                model,
+                Some(local),
+            );
+            let total = score1 + 0.5 * score2;
+            if total > best_val {
+                best_val = total;
+                best_idx = i;
+            }
+        }
+        best_idx
     }
 
     /// Run one model over `seeds` at `start_level` and summarize.
@@ -186,8 +269,10 @@ impl Benchmark {
             final_level: stats.level,
             avg_placement_latency_us: rollout.latency_total_us as f64
                 / stats.pieces_placed.max(1) as f64,
+            phase: rollout.phase.averaged(rollout.placements.max(1) as u64),
             top_out: rollout.top_out,
             placement_mismatches: rollout.mismatches,
+            fallbacks: rollout.fallbacks,
             placements,
         }
     }
@@ -201,6 +286,9 @@ impl Benchmark {
         let mut records = Vec::new();
         let mut mismatches = 0usize;
         let mut top_out = TopOutCause::PieceCap;
+        let mut phase = PhaseUs::default();
+        let mut placements = 0u32;
+        let mut fallbacks = 0usize;
 
         let t0 = std::time::Instant::now();
         while !sim.game_over && sim.pieces_placed < self.max_pieces_cap {
@@ -211,53 +299,71 @@ impl Benchmark {
             let idx = sim.pieces_placed;
             let frame = idx * 60;
 
-            let moves: Vec<MoveCandidate> = sim.legal_moves();
-            if moves.is_empty() {
-                top_out = TopOutCause::NoLegalMoves;
-                sim.game_over = true;
-                break;
-            }
-
             let pre_board = sim.board;
-            let mut move_candidates: Vec<(usize, f32)> = moves
-                .iter()
-                .enumerate()
-                .map(|(i, m)| {
-                    let prior =
-                        HandPrior::evaluate(&m.resulting_board, m.lines_cleared, sim.level);
-                    (i, prior)
-                })
-                .collect();
-            move_candidates
-                .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            let mut local = PhaseUs::default();
 
-            let mut best_idx = 0;
-            let mut best_val = f32::NEG_INFINITY;
-            for (i, prior1) in move_candidates.into_iter().take(SHORTLIST_K1) {
-                let m = &moves[i];
-                let features = FeatureExtractor::extract(
-                    &m.resulting_board,
-                    &pre_board,
-                    m.lines_cleared,
-                    piece,
-                    Some(next),
-                    sim.level,
-                );
-                let score1 = prior1 + model.forward(&features);
-                let score2 =
-                    FitnessEvaluator::best_next_score(&m.resulting_board, next, sim.level, model);
-                let total = score1 + 0.5 * score2;
-                if total > best_val {
-                    best_val = total;
-                    best_idx = i;
+            let chosen: MoveCandidate = if self.fast_walk {
+                // Cheap kinematic enumeration for scoring; frame-exact walk only for the winner.
+                let t_fast = std::time::Instant::now();
+                let fast = sim.fast_legal_moves();
+                local.enumerate_us += t_fast.elapsed().as_micros() as u64;
+                if fast.is_empty() {
+                    top_out = TopOutCause::NoLegalMoves;
+                    sim.game_over = true;
+                    break;
                 }
-            }
-
-            let chosen = moves[best_idx].clone();
+                let k =
+                    Self::select_best(&fast, &pre_board, piece, next, sim.level, model, &mut local);
+                let (o, x, y) = (fast[k].orientation, fast[k].x, fast[k].y);
+                let t_bfs = std::time::Instant::now();
+                let planned = sim.planned_move(o, x, y);
+                local.enumerate_us += t_bfs.elapsed().as_micros() as u64;
+                match planned {
+                    Some(m) => m,
+                    None => {
+                        // Kinematic winner has no exact walk: fall back to the full
+                        // frame-exact enumeration for just this placement.
+                        fallbacks += 1;
+                        let t_full = std::time::Instant::now();
+                        let full = sim.legal_moves();
+                        local.enumerate_us += t_full.elapsed().as_micros() as u64;
+                        if full.is_empty() {
+                            top_out = TopOutCause::NoLegalMoves;
+                            sim.game_over = true;
+                            break;
+                        }
+                        let j = Self::select_best(
+                            &full, &pre_board, piece, next, sim.level, model, &mut local,
+                        );
+                        full[j].clone()
+                    }
+                }
+            } else {
+                let t_full = std::time::Instant::now();
+                let full = sim.legal_moves();
+                local.enumerate_us += t_full.elapsed().as_micros() as u64;
+                if full.is_empty() {
+                    top_out = TopOutCause::NoLegalMoves;
+                    sim.game_over = true;
+                    break;
+                }
+                let j =
+                    Self::select_best(&full, &pre_board, piece, next, sim.level, model, &mut local);
+                full[j].clone()
+            };
             let planned = (chosen.orientation, chosen.x, chosen.y, chosen.lines_cleared);
             let walk_frames = chosen.walk.frame_count();
 
+            let t_lock = std::time::Instant::now();
             let lock: Option<LockResult> = sim.step_with_path(&chosen);
+            local.total_us = t_lock.elapsed().as_micros() as u64;
+            local.total_us += local.enumerate_us
+                + local.prior_us
+                + local.extract_us
+                + local.forward_us
+                + local.lookahead_us;
+            phase.accumulate(&local);
+            placements += 1;
 
             let Some(lock) = lock else {
                 top_out = TopOutCause::SpawnCollision;
@@ -304,6 +410,9 @@ impl Benchmark {
             stats: sim.stats(),
             records,
             latency_total_us,
+            phase,
+            placements,
+            fallbacks,
             top_out,
             mismatches,
         }
@@ -346,11 +455,20 @@ impl Benchmark {
         } else {
             latencies[latencies.len() / 2]
         };
+        let mut phases = PhaseUs::default();
+        for r in &per_seed {
+            phases.accumulate(&r.phase);
+        }
+        let avg_phases = phases.averaged(per_seed.len() as u64);
         BenchmarkReport {
             start_level,
             seeds: seeds.to_vec(),
             median_pieces,
-            worst_pieces: per_seed.iter().map(|r| r.pieces_survived).min().unwrap_or(0),
+            worst_pieces: per_seed
+                .iter()
+                .map(|r| r.pieces_survived)
+                .min()
+                .unwrap_or(0),
             median_lines,
             worst_lines: per_seed.iter().map(|r| r.lines).min().unwrap_or(0),
             median_tetrises,
@@ -359,7 +477,9 @@ impl Benchmark {
             worst_score: per_seed.iter().map(|r| r.score).min().unwrap_or(0),
             avg_placement_latency_us,
             median_placement_latency_us,
+            avg_phases,
             total_mismatches: per_seed.iter().map(|r| r.placement_mismatches).sum(),
+            total_fallbacks: per_seed.iter().map(|r| r.fallbacks).sum(),
             per_seed,
         }
     }
@@ -371,8 +491,31 @@ mod tests {
     use crate::fitness::FitnessConfig;
 
     fn held_out_seeds() -> Vec<u16> {
-        [0x9C40, 0xB21D, 0x51AB, 0xE077, 0x3F2A, 0x7C81, 0x4093, 0x6E15, 0xD0A2, 0x28F6]
-            .to_vec()
+        [
+            0x9C40, 0xB21D, 0x51AB, 0xE077, 0x3F2A, 0x7C81, 0x4093, 0x6E15, 0xD0A2, 0x28F6,
+        ]
+        .to_vec()
+    }
+
+    /// Fast-walk is a harness, not the default: this asserts only the invariant
+    /// that every walk it plans replays to the predicted lock. It does *not*
+    /// assert decision parity with full-BFS — the A/B showed those differ (see
+    /// docs/perf/PERF.md).
+    #[test]
+    fn fast_walk_plans_executable_placements() {
+        let model = EvaluationMLP::new_seeded(42);
+        let seeds: Vec<u16> = held_out_seeds().into_iter().take(3).collect();
+        let fast = Benchmark::new(120)
+            .with_fast_walk(true)
+            .run(&model, 19, &seeds);
+        assert_eq!(
+            fast.total_mismatches, 0,
+            "planned walk must replay to the actual lock"
+        );
+        assert_eq!(
+            fast.total_fallbacks, 0,
+            "no fallback expected on these seeds"
+        );
     }
 
     #[test]

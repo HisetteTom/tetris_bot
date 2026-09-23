@@ -4,7 +4,7 @@ use crate::board::BitBoard;
 use crate::pieces::cells;
 use crate::prng::NesRng;
 use crate::reachability::{step_piece, Frame, StepOutcome, Walk};
-use crate::walk::{fall_frames, plan_walks, spawn_anchor, Anchor};
+use crate::walk::{fall_frames, plan_walk_to, plan_walks, spawn_anchor, Anchor};
 
 /// NES points per clear: [0, 40, 100, 300, 1200] * (level + 1).
 const CLEAR_POINTS: [u32; 5] = [0, 40, 100, 300, 1200];
@@ -119,6 +119,34 @@ impl GameSimulator {
         candidates
     }
 
+    /// Build the frame-exact move for one target landing chosen by the cheap
+    /// [`Self::fast_legal_moves`] filter. Early-exits the BFS at the target;
+    /// `None` when the exact physics cannot reach it (the caller falls back to
+    /// the full [`Self::legal_moves`] enumeration).
+    pub fn planned_move(&self, orientation: u8, x: i8, y: i8) -> Option<MoveCandidate> {
+        let anchor = spawn_anchor(self.current_piece);
+        let max_frames = fall_frames(self.level, anchor.y, 20) + 40;
+        let walk = plan_walk_to(
+            self.level,
+            &self.board,
+            self.current_piece,
+            anchor,
+            max_frames,
+            (orientation, x, y),
+        )?;
+        let c = cells(orientation)?;
+        let (resulting_board, lines_cleared) = self.board.place(&c, x, y);
+        Some(MoveCandidate {
+            piece: self.current_piece,
+            orientation,
+            x,
+            y,
+            resulting_board,
+            lines_cleared,
+            walk,
+        })
+    }
+
     /// Fast candidate generation for high-speed headless training and 2-ply lookahead.
     ///
     /// Evaluates bitboard landing and kinematic reachability directly without running
@@ -148,7 +176,9 @@ impl GameSimulator {
             };
             for x in -2..=9 {
                 if let Some(y) = board.landing(&c, x) {
-                    if crate::reachability::is_reachable(self.level, &reach, orient, x, y) {
+                    if crate::reachability::is_reachable(self.level, &reach, orient, x, y)
+                        && crate::reachability::is_trajectory_clear(self.level, &board, &reach, orient, x)
+                    {
                         let (resulting_board, lines_cleared) = board.place(&c, x, y);
                         candidates.push(MoveCandidate {
                             piece,

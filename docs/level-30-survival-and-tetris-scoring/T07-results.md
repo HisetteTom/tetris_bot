@@ -25,6 +25,8 @@ No fine-tuning resume was run: the candidate already dominates the baseline on s
 - Worst-case (no lucky-seed promotion) reported for every table; all runs had `planned≠actual: 0`
 - Checkpoint binaries and JSON traces were removed after the session; tables below are the durable record
 
+> **Latency figures below predate the 2026-09-23 placement-path optimization pass** and were measured on the pre-optimization code with the gen-70 checkpoint. Current validate latency is ~2–4.3 ms at L19/L30 (performance profile); see [`docs/perf/PERF.md`](../perf/PERF.md). The survival/score/TRate figures are unaffected.
+
 ## Held-out mode
 
 | Metric | Baseline | Candidate |

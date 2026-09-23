@@ -9,13 +9,14 @@ use std::path::PathBuf;
 
 use ai_agent::{drought_seeds, Benchmark, CheckpointManager, EvaluationMLP, DROUGHT_WINDOW};
 
-fn parse_args() -> (Option<PathBuf>, u8, u32, usize, bool) {
+fn parse_args() -> (Option<PathBuf>, u8, u32, usize, bool, bool) {
     let args: Vec<String> = std::env::args().collect();
     let mut checkpoint = None;
     let mut level = 30u8;
     let mut cap = 3000u32;
     let mut seed_count = 10usize;
     let mut drought = false;
+    let mut fast_walk = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -46,15 +47,18 @@ fn parse_args() -> (Option<PathBuf>, u8, u32, usize, bool) {
             "--drought" => {
                 drought = true;
             }
+            "--fast-walk" => {
+                fast_walk = true;
+            }
             _ => {}
         }
         i += 1;
     }
-    (checkpoint, level, cap, seed_count, drought)
+    (checkpoint, level, cap, seed_count, drought, fast_walk)
 }
 
 fn main() {
-    let (checkpoint, level, cap, seed_count, drought) = parse_args();
+    let (checkpoint, level, cap, seed_count, drought, fast_walk) = parse_args();
 
     let (model, identity) = match &checkpoint {
         Some(path) => {
@@ -89,10 +93,11 @@ fn main() {
     let mode = if drought { "drought-heavy" } else { "held-out" };
     println!("Candidate: {identity}");
     println!(
-        "Mode: {mode} | Level: {level} | piece cap: {cap} | seeds: {seeds:?}\n"
+        "Mode: {mode} | Level: {level} | piece cap: {cap} | walk: {} | seeds: {seeds:?}\n",
+        if fast_walk { "fast" } else { "full-bfs" }
     );
 
-    let bench = Benchmark::new(cap);
+    let bench = Benchmark::new(cap).with_fast_walk(fast_walk);
     let report = bench.run(&model, level, &seeds);
 
     println!(
@@ -112,7 +117,10 @@ fn main() {
             r.top_out
         );
     }
-    println!("\nMedian pieces: {} | worst: {}", report.median_pieces, report.worst_pieces);
+    println!(
+        "\nMedian pieces: {} | worst: {}",
+        report.median_pieces, report.worst_pieces
+    );
     println!(
         "Median lines: {} | worst: {} | median Tetrises: {} | median TRate: {:.1}%",
         report.median_lines,
@@ -121,12 +129,17 @@ fn main() {
         report.median_tetris_rate * 100.0
     );
     println!(
-        "Median score: {} | worst score: {} | planned!=actual: {}",
-        report.median_score, report.worst_score, report.total_mismatches
+        "Median score: {} | worst score: {} | planned!=actual: {} | fast-walk fallbacks: {}",
+        report.median_score, report.worst_score, report.total_mismatches, report.total_fallbacks
     );
     println!(
         "Avg placement latency: {:.0} us | median: {:.0} us",
         report.avg_placement_latency_us, report.median_placement_latency_us
+    );
+    let ph = &report.avg_phases;
+    println!(
+        "Avg phases (us): enum {} | prior {} | feat {} | mlp {} | look {}",
+        ph.enumerate_us, ph.prior_us, ph.extract_us, ph.forward_us, ph.lookahead_us
     );
 
     let out_path = format!(

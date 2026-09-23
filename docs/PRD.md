@@ -77,7 +77,7 @@ Tetris_bot/
 * **Evolution:** multi-seed population loop with tiered checkpointing (`evolution.rs`, `checkpoint.rs` — versioned payloads, legacy bias-layout conversion with output-equivalence tests).
 * **Bins:**
   * `train` — headless train / observe / resume; writes `checkpoints/`, `training_log.jsonl`, `traces/` (gitignored).
-  * `validate` — level-30 held-out or `--drought` benchmark; reports median/worst pieces, lines, Tetrises, TRate, score, latency, planned≠actual mismatches.
+  * `validate` — level-30 held-out or `--drought` benchmark; reports median/worst pieces, lines, Tetrises, TRate, score, latency, per-phase breakdown, planned≠actual mismatches, and `--fast-walk` fallbacks.
 
 #### 4.3. `crates/desktop-app`
 
@@ -145,7 +145,7 @@ Tetris_bot/
 ## 6. Acceptance Criteria
 
 1. **Determinism:** Same RNG seed + input stream ⇒ matching board/score across simulator and ROM golden traces.
-2. **Speed:** Headless placement evaluation suitable for evolution sweeps; desktop bot present (placement latency currently ~35–41 ms — room to optimize vs 16.7 ms frame budget).
+2. **Speed:** Headless placement evaluation uses the kinematic fast path (evolution sweeps run at ~33 games/sec, per [ADR-0008](adr/0008-fast-kinematic-rollouts-and-execution-decoupling.md)); the frame-exact execution path (validate/desktop) is ~2–4.3 ms per placement at L19/L30 under the performance profile — see [`docs/perf/PERF.md`](perf/PERF.md). Latency is dominated by the controller-walk BFS, not the network.
 3. **Bot competence:** Level-30 held-out candidate (gen 70) reaches median 600-piece cap, median score ~925k, worst-case reported — see [`T07-results.md`](level-30-survival-and-tetris-scoring/T07-results.md).
 4. **No regressions:** `cargo test --release` fully green.
 
@@ -155,5 +155,6 @@ Tetris_bot/
 
 * [Level-30 Survival PRD (T01–T07, complete)](level-30-survival-and-tetris-scoring/PRD.md)
 * [T07 benchmark results](level-30-survival-and-tetris-scoring/T07-results.md)
+* [Performance notes](perf/PERF.md)
 * [ADRs](adr/)
 * [Domain glossary](../CONTEXT.md)

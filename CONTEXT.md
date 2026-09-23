@@ -58,3 +58,9 @@ The standalone, zero-dependency library providing deterministic NES bitboard sim
 
 ### AI Agent Crate
 The machine learning and evolutionary training crate encapsulating the Evaluation MLP, hybrid feature extraction, population evolution, and checkpoint serialization.
+
+### Fast-Walk Path
+An experimental placement mode (`--fast-walk`, off by default) that scores candidate landings with the cheap kinematic `fast_legal_moves` filter, then plans the frame-exact walk for the winning placement only via an early-exit BFS. Evaluated and **not adopted** because it drifts decisions away from the exact-physics enumeration and its speed win is marginal — see [ADR-0009](docs/adr/0009-fast-walk-placement-path-not-adopted.md) and [docs/perf/PERF.md](docs/perf/PERF.md).
+
+### Placement Phase Timing
+Per-decision latency attribution (`enum` / `prior` / `feat` / `mlp` / `look`) recorded by `PhaseUs`, surfaced in the validate JSON/printout and the desktop HUD. Used to show the controller-walk BFS — not the network — dominates placement latency.

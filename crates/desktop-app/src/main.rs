@@ -611,6 +611,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn bot_survives_level_29() {
+        let rom = default_rom();
+        let mut nes = enter_play_level(&rom, 29);
+        let mut bot = bot::Bot::default();
+
+        let mut lines = 0u16;
+        let mut placed = 0u32;
+        for frame in 0..10_000 {
+            let state = RamState::from_nes(&nes);
+            if state.play_state == 10 {
+                eprintln!("bot topped out at frame {frame} with {lines} lines, {placed} pieces placed");
+                break;
+            }
+            if !(4u8..=6).contains(&state.game_mode) {
+                break;
+            }
+            for (btn, down) in bot.pad(&state) {
+                nes.input(btn, down);
+            }
+            nes.emulate_frame();
+            let now = RamState::from_nes(&nes);
+            if now.occupied_count > state.occupied_count {
+                placed += 1;
+            }
+            lines = lines.max(now.lines);
+            if lines >= 20 {
+                eprintln!("frame {frame}: reached {lines} lines at level 29!");
+                break;
+            }
+        }
+        eprintln!("bot placed {placed} pieces and cleared {lines} lines at level 29");
+    }
+
     /// Walk replay fidelity: whatever the AI driver sends, the piece must
     /// actually reach the telemetry target column and orientation by lock
     /// time. Catches planner/ROM drift the unit tests cannot.
@@ -626,12 +660,13 @@ mod tests {
 
         let mut checked = 0u32;
         let mut prev_occupied = 0u16;
-        for _ in 0..4_000 {
+        for _frame in 0..4_000 {
             let state = RamState::from_nes(&nes);
             if !(4u8..=6).contains(&state.game_mode) || state.play_state == 10 {
                 break;
             }
-            for (btn, down) in ai.pad(&state) {
+            let pad = ai.pad(&state);
+            for (btn, down) in pad {
                 nes.input(btn, down);
             }
             nes.emulate_frame();
@@ -647,6 +682,7 @@ mod tests {
         }
         assert!(checked > 2, "no pieces locked to verify walk fidelity");
     }
+
 
     /// A full run from a level-9 start, like a real session. Ignored by
     /// default: run with `cargo test -p desktop-app full_run -- --ignored

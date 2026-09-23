@@ -5,7 +5,9 @@
 //! collisions. Each accepted placement carries its complete `Walk` for exact
 //! replay by the live controller.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
+use std::collections::VecDeque;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::board::BitBoard;
 use crate::pieces;
@@ -34,13 +36,106 @@ pub struct Anchor {
     pub fall_timer: u8,
 }
 
+const ROOT: usize = usize::MAX;
 
+/// Cheap FxHash-style hasher for the packed BFS state key.
+/// `bitboard-engine` is zero-dependency on purpose, so this is inlined
+/// rather than pulling in `rustc-hash`.
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b as u64);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(i as u64);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+type StateSet = HashSet<u32, BuildHasherDefault<FxHasher>>;
+
+/// Pack the BFS state into one `u32`:
+/// orientation(5) | x+2(4) | y(5) | fall_timer(7) | edge_mask(5).
+#[inline]
+fn pack_state(orientation: u8, x: i8, y: i8, fall_timer: u8, edge: u8) -> u32 {
+    (orientation as u32 & 0x1F)
+        | (((x + 2) as u32 & 0x0F) << 5)
+        | ((y as u32 & 0x1F) << 9)
+        | ((fall_timer as u32 & 0x7F) << 14)
+        | ((edge as u32 & 0x1F) << 21)
+}
+
+#[derive(Clone, Copy)]
+struct BfsNode {
+    anchor: Anchor,
+    parent: usize,
+    /// BFS depth (frames consumed to reach this node); root is 0.
+    depth: u32,
+    /// Frame that produced this node from `parent` (`None` only for the root).
+    frame_in: Option<Frame>,
+}
+
+#[inline]
+fn reconstruct(nodes: &[BfsNode], mut idx: usize, tail: Frame) -> Walk {
+    let mut rev = Vec::with_capacity(16);
+    rev.push(tail);
+    while nodes[idx].parent != ROOT {
+        rev.push(nodes[idx].frame_in.expect("non-root has frame_in"));
+        idx = nodes[idx].parent;
+    }
+    rev.reverse();
+    Walk { frames: rev }
+}
+
+/// Enumerate every reachable landing with its frame-exact walk.
 pub fn plan_walks(
     level: u8,
     board: &BitBoard,
     piece: u8,
     anchor: Anchor,
     max_frames: u32,
+) -> Vec<Placement> {
+    bfs(level, board, piece, anchor, max_frames, None)
+}
+
+/// Find the frame-exact walk to a single target landing `(orientation, x, y)`.
+///
+/// Early-exits the moment the target locks, instead of enumerating every
+/// landing. `None` when the exact physics cannot reach the target.
+pub fn plan_walk_to(
+    level: u8,
+    board: &BitBoard,
+    piece: u8,
+    anchor: Anchor,
+    max_frames: u32,
+    target: (u8, i8, i8),
+) -> Option<Walk> {
+    bfs(level, board, piece, anchor, max_frames, Some(target))
+        .into_iter()
+        .next()
+        .map(|p| p.walk)
+}
+
+fn bfs(
+    level: u8,
+    board: &BitBoard,
+    piece: u8,
+    anchor: Anchor,
+    max_frames: u32,
+    target: Option<(u8, i8, i8)>,
 ) -> Vec<Placement> {
     if !pieces::orientations_for(piece).is_some_and(|group| group.contains(&anchor.orientation))
         || !valid_position(board, anchor.orientation, anchor.x, anchor.y)
@@ -49,9 +144,10 @@ pub fn plan_walks(
     }
 
     let mut results: Vec<Placement> = Vec::new();
-    let mut landings = HashSet::new();
-    let mut seen: HashSet<(u8, i8, i8, u8, u8)> = HashSet::new();
-    let mut queue: VecDeque<(Anchor, Frame, Walk)> = VecDeque::new();
+    let mut landings = HashSet::with_capacity(64);
+    let mut seen = StateSet::with_capacity_and_hasher(1024, BuildHasherDefault::default());
+    let mut nodes: Vec<BfsNode> = Vec::with_capacity(1024);
+    let mut queue: VecDeque<usize> = VecDeque::with_capacity(256);
 
     let start = Anchor {
         orientation: anchor.orientation,
@@ -59,13 +155,28 @@ pub fn plan_walks(
         y: anchor.y,
         fall_timer: anchor.fall_timer,
     };
-    queue.push_back((start, Frame::IDLE, Walk::default()));
-    seen.insert((start.orientation, start.x, start.y, start.fall_timer, 0));
+    nodes.push(BfsNode {
+        anchor: start,
+        parent: ROOT,
+        depth: 0,
+        frame_in: None,
+    });
+    queue.push_back(0);
+    seen.insert(pack_state(
+        start.orientation,
+        start.x,
+        start.y,
+        start.fall_timer,
+        0,
+    ));
 
-    while let Some((node, prev, walk)) = queue.pop_front() {
-        if walk.len() as u32 >= max_frames {
+    while let Some(node_idx) = queue.pop_front() {
+        let node = nodes[node_idx];
+        if node.depth >= max_frames {
             continue;
         }
+
+        let prev = node.frame_in.unwrap_or(Frame::IDLE);
 
         // Candidate frames: idle, single-button presses, and the combined
         // rotate+shift press the ROM resolves in one frame.
@@ -82,69 +193,88 @@ pub fn plan_walks(
         ];
 
         for &(left, right, a, b, down) in &candidates {
-            let frame = Frame { left, right, a, b, down };
+            let frame = Frame {
+                left,
+                right,
+                a,
+                b,
+                down,
+            };
             if !frame.follows(prev) {
                 continue;
             }
             let outcome = step_piece(
                 level,
                 board,
-                node.orientation,
-                node.x,
-                node.y,
+                node.anchor.orientation,
+                node.anchor.x,
+                node.anchor.y,
                 0,
-                node.fall_timer,
+                node.anchor.fall_timer,
                 frame.into(),
             );
 
-            let (next, frames) = match outcome {
+            match outcome {
                 StepOutcome::Invalid => continue,
                 StepOutcome::Locked(o, x, y) => {
+                    if let Some(t) = target {
+                        if (o, x, y) != t {
+                            continue;
+                        }
+                        let c = pieces::cells(o).expect("validated orientation");
+                        let (resulting_board, lines_cleared) = board.place(&c, x, y);
+                        return vec![Placement {
+                            orientation: o,
+                            x,
+                            y,
+                            resulting_board,
+                            lines_cleared,
+                            walk: reconstruct(&nodes, node_idx, frame),
+                        }];
+                    }
                     let c = pieces::cells(o).expect("validated orientation");
                     let mut locked_cells = c.map(|(dx, dy)| (x + dx, y + dy));
                     locked_cells.sort_unstable();
                     if landings.insert(locked_cells) {
                         let (resulting_board, lines_cleared) = board.place(&c, x, y);
-                        let mut frames = walk.frames.clone();
-                        frames.push(frame);
                         results.push(Placement {
                             orientation: o,
                             x,
                             y,
                             resulting_board,
                             lines_cleared,
-                            walk: Walk { frames },
+                            walk: reconstruct(&nodes, node_idx, frame),
                         });
                     }
                     continue;
                 }
-                StepOutcome::Falling(o, x, y, _, ft) => (
-                    Anchor {
+                StepOutcome::Falling(o, x, y, _, ft) => {
+                    let next = Anchor {
                         orientation: o,
                         x,
                         y,
                         fall_timer: ft,
-                    },
-                    {
-                        let mut frames = walk.frames.clone();
-                        frames.push(frame);
-                        frames
-                    },
-                ),
-            };
-
-            let state_key = (
-                next.orientation,
-                next.x,
-                next.y,
-                next.fall_timer,
-                edge_mask(frame),
-            );
-            if !seen.insert(state_key) {
-                continue;
+                    };
+                    let state_key = pack_state(
+                        next.orientation,
+                        next.x,
+                        next.y,
+                        next.fall_timer,
+                        edge_mask(frame),
+                    );
+                    if !seen.insert(state_key) {
+                        continue;
+                    }
+                    let child = nodes.len();
+                    nodes.push(BfsNode {
+                        anchor: next,
+                        parent: node_idx,
+                        depth: node.depth + 1,
+                        frame_in: Some(frame),
+                    });
+                    queue.push_back(child);
+                }
             }
-
-            queue.push_back((next, frame, Walk { frames }));
         }
     }
 

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use ai_agent::{CheckpointManager, Population, TrainerConfig};
+use ai_agent::{CheckpointManager, FitnessConfig, Population, TrainerConfig};
 
 // Catppuccin Macchiato ANSI Palette
 const PEACH: &str = "\x1b[38;2;245;169;127m";
@@ -30,8 +30,8 @@ fn parse_args() -> (Option<usize>, Option<u64>, usize, usize, u8, bool, Option<P
     let args: Vec<String> = std::env::args().collect();
     let mut generations: Option<usize> = None;
     let mut minutes: Option<u64> = None;
-    let mut pop_size = 64;
-    let mut seed_count = 3;
+    let mut pop_size = 128;
+    let mut seed_count = 8;
     let mut level = 9;
     let mut resume = false;
     let mut resume_from: Option<PathBuf> = None;
@@ -60,13 +60,13 @@ fn parse_args() -> (Option<usize>, Option<u64>, usize, usize, u8, bool, Option<P
             }
             "--seeds" | "-s" => {
                 if i + 1 < args.len() {
-                    seed_count = args[i + 1].parse().unwrap_or(3);
+                    seed_count = args[i + 1].parse().unwrap_or(8);
                     i += 1;
                 }
             }
             "--level" | "-l" => {
                 if i + 1 < args.len() {
-                    level = args[i + 1].parse().unwrap_or(9);
+                    level = args[i + 1].parse().unwrap_or(30);
                     i += 1;
                 }
             }
@@ -91,8 +91,8 @@ fn parse_args() -> (Option<usize>, Option<u64>, usize, usize, u8, bool, Option<P
                 println!("  -m, --minutes <MINS>    Duration to train in minutes (e.g. 30)");
                 println!("  -g, --generations <N>   Number of generations to train (default: 50 if no -m)");
                 println!("  -p, --pop-size <N>      Population size (default: 64)");
-                println!("  -s, --seeds <N>         Seeds per individual evaluation (default: 3)");
-                println!("  -l, --level <N>         Starting level (default: 9)");
+                println!("  -s, --seeds <N>         Seeds per individual evaluation (default: 8)");
+                println!("  -l, --level <N>         Starting level (default: 30)");
                 println!("  -r, --resume            Resume from checkpoints/latest.bin or best.bin");
                 println!("      --resume-from <PATH> Resume from specific checkpoint");
                 println!("  -o, --out-dir <DIR>     Output directory for checkpoints and logs (default: .)");
@@ -139,6 +139,12 @@ fn main() {
         pop_size,
         start_level: level,
         seeds,
+        // Rollouts are accelerated by HandPrior shortlisting. A 500-piece cap
+        // trains survival and Tetris rate reliably (validate uses --cap 3000).
+        fitness: FitnessConfig {
+            max_pieces_cap: 500,
+            ..FitnessConfig::default()
+        },
         ..Default::default()
     };
     config.elite_count = (pop_size / 10).max(2);

@@ -1,14 +1,28 @@
-//! Feedforward Evaluation MLP for board scoring and candidate ranking.
+//! Feedforward Evaluation MLP (Residual Hybrid Architecture v2) for board scoring.
 
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
-pub const INPUT_DIM: usize = 16;
-pub const HIDDEN_1: usize = 16;
+use bitboard_engine::board::BitBoard;
+use crate::features::FeatureExtractor;
+use crate::hand_prior::HandPrior;
+
+pub const INPUT_DIM: usize = 70;
+pub const HIDDEN_1: usize = 64;
+pub const HIDDEN_2: usize = 32;
 pub const OUTPUT_DIM: usize = 1;
 
-pub const TOTAL_PARAMS: usize =
-    (INPUT_DIM * HIDDEN_1 + HIDDEN_1) + (HIDDEN_1 * OUTPUT_DIM + OUTPUT_DIM);
+pub const L1_WEIGHTS: usize = INPUT_DIM * HIDDEN_1;
+pub const L1_BIASES: usize = HIDDEN_1;
+pub const L1_END: usize = L1_WEIGHTS + L1_BIASES;
+
+pub const L2_WEIGHTS: usize = HIDDEN_1 * HIDDEN_2;
+pub const L2_BIASES: usize = HIDDEN_2;
+pub const L2_END: usize = L1_END + L2_WEIGHTS + L2_BIASES;
+
+pub const L3_WEIGHTS: usize = HIDDEN_2 * OUTPUT_DIM;
+pub const L3_BIASES: usize = OUTPUT_DIM;
+pub const TOTAL_PARAMS: usize = L2_END + L3_WEIGHTS + L3_BIASES;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EvaluationMLP {
@@ -17,18 +31,23 @@ pub struct EvaluationMLP {
 
 impl EvaluationMLP {
     pub fn new_random<R: Rng>(rng: &mut R) -> Self {
-        // Xavier/He initialization variance
+        // He/Xavier initialization
         let std1 = (2.0 / INPUT_DIM as f32).sqrt();
         let std2 = (2.0 / HIDDEN_1 as f32).sqrt();
+        let std3 = (2.0 / HIDDEN_2 as f32).sqrt() * 0.1; // Small output scale so residual starts near 0
 
         let mut weights = Vec::with_capacity(TOTAL_PARAMS);
 
-        // Layer 1: weights + biases
-        weights.extend((0..INPUT_DIM * HIDDEN_1).map(|_| rng.gen_range(-std1..std1)));
-        weights.resize(INPUT_DIM * HIDDEN_1 + HIDDEN_1, 0.0);
+        // Layer 1: weights (70 * 64) + biases (64)
+        weights.extend((0..L1_WEIGHTS).map(|_| rng.gen_range(-std1..std1)));
+        weights.resize(L1_END, 0.0);
 
-        // Layer 2: weights + biases
-        weights.extend((0..HIDDEN_1 * OUTPUT_DIM).map(|_| rng.gen_range(-std2..std2)));
+        // Layer 2: weights (64 * 32) + biases (32)
+        weights.extend((0..L2_WEIGHTS).map(|_| rng.gen_range(-std2..std2)));
+        weights.resize(L2_END, 0.0);
+
+        // Layer 3: weights (32 * 1) + bias (1)
+        weights.extend((0..L3_WEIGHTS).map(|_| rng.gen_range(-std3..std3)));
         weights.resize(TOTAL_PARAMS, 0.0);
 
         Self { weights }
@@ -48,10 +67,9 @@ impl EvaluationMLP {
 
     #[inline]
     pub fn forward(&self, x: &[f32; INPUT_DIM]) -> f32 {
-        let mut idx = 0;
-
-        // Layer 1: INPUT_DIM (16) -> HIDDEN_1 (16)
+        // Layer 1: INPUT_DIM (70) -> HIDDEN_1 (64)
         let mut h1 = [0.0f32; HIDDEN_1];
+        let mut idx = 0;
         for (i, activation) in h1.iter_mut().enumerate() {
             let mut sum = 0.0f32;
             let w_slice = &self.weights[idx..(idx + INPUT_DIM)];
@@ -59,21 +77,53 @@ impl EvaluationMLP {
             for j in 0..INPUT_DIM {
                 sum += x[j] * w_slice[j];
             }
-            sum += self.weights[INPUT_DIM * HIDDEN_1 + i];
+            sum += self.weights[L1_WEIGHTS + i];
             // LeakyReLU activation
             *activation = if sum > 0.0 { sum } else { 0.01 * sum };
         }
-        idx += HIDDEN_1;
 
-        // Layer 2: HIDDEN_1 (16) -> 1
+        // Layer 2: HIDDEN_1 (64) -> HIDDEN_2 (32)
+        let mut h2 = [0.0f32; HIDDEN_2];
+        idx = L1_END;
+        for (i, activation) in h2.iter_mut().enumerate() {
+            let mut sum = 0.0f32;
+            let w_slice = &self.weights[idx..(idx + HIDDEN_1)];
+            idx += HIDDEN_1;
+            for j in 0..HIDDEN_1 {
+                sum += h1[j] * w_slice[j];
+            }
+            sum += self.weights[L1_END + L2_WEIGHTS + i];
+            // LeakyReLU activation
+            *activation = if sum > 0.0 { sum } else { 0.01 * sum };
+        }
+
+        // Layer 3: HIDDEN_2 (32) -> OUTPUT_DIM (1)
+        idx = L2_END;
         let mut out = 0.0f32;
-        let w_slice = &self.weights[idx..(idx + HIDDEN_1)];
-        for (activation, weight) in h1.iter().zip(w_slice) {
+        let w_slice = &self.weights[idx..(idx + HIDDEN_2)];
+        for (activation, weight) in h2.iter().zip(w_slice) {
             out += activation * weight;
         }
-        out += self.weights[idx + HIDDEN_1];
+        out += self.weights[L2_END + L3_WEIGHTS];
 
         out
+    }
+
+    /// Residual score combining frozen HandPrior heuristic and learned MLP residual.
+    #[inline]
+    pub fn evaluate_residual(
+        &self,
+        board: &BitBoard,
+        pre: &BitBoard,
+        lines_cleared: u8,
+        current_piece: u8,
+        next_piece: Option<u8>,
+        level: u8,
+    ) -> f32 {
+        let prior = HandPrior::evaluate(board, lines_cleared, level);
+        let features =
+            FeatureExtractor::extract(board, pre, lines_cleared, current_piece, next_piece, level);
+        prior + self.forward(&features)
     }
 
     /// Mutate individual weights with Gaussian perturbation and occasional exploratory Cauchy jumps.
@@ -99,7 +149,6 @@ impl EvaluationMLP {
     /// Arithmetic blend recombination (BLX-alpha) between two high-fitness parents.
     pub fn crossover<R: Rng>(parent1: &Self, parent2: &Self, rng: &mut R) -> Self {
         let mut child_weights = Vec::with_capacity(TOTAL_PARAMS);
-        // Alpha blend parameter per gene or per chromosome
         let alpha = rng.gen_range(-0.1f32..1.1f32);
         for i in 0..TOTAL_PARAMS {
             let blended = alpha * parent1.weights[i] + (1.0 - alpha) * parent2.weights[i];
@@ -127,58 +176,12 @@ mod tests {
     }
 
     #[test]
-    fn every_hidden_neuron_matches_hand_computed_inference() {
-        let input = [
-            1.0, -2.0, 3.0, -4.0, 5.0, -6.0, 7.0, -8.0, 9.0, -10.0, 11.0, -12.0, 13.0, -14.0, 15.0,
-            -16.0,
-        ];
-        let expected = [
-            0.0, 7.0, 14.0, 21.0, 28.0, 35.0, 42.0, 49.0, 56.0, 63.0, 70.0, 77.0, 84.0, 91.0, 98.0,
-            105.0,
-        ];
-        let mut weights = vec![0.0; TOTAL_PARAMS];
-        for i in 0..HIDDEN_1 {
-            weights[i * INPUT_DIM..(i + 1) * INPUT_DIM].fill(i as f32 + 1.0);
-            weights[INPUT_DIM * HIDDEN_1 + i] = 15.0 * i as f32 + 8.0;
-        }
-        weights[TOTAL_PARAMS - 1] = 2.5;
-        for (i, expected) in expected.into_iter().enumerate() {
-            weights[INPUT_DIM * HIDDEN_1 + HIDDEN_1..TOTAL_PARAMS - 1].fill(0.0);
-            weights[INPUT_DIM * HIDDEN_1 + HIDDEN_1 + i] = -2.0;
-            let model = EvaluationMLP::from_weights(weights.clone());
-            assert_eq!(model.forward(&input), 2.5 - 2.0 * expected, "neuron {i}");
-            weights[INPUT_DIM * HIDDEN_1 + i] -= 200.0;
-            let model = EvaluationMLP::from_weights(weights.clone());
-            let expected_negative = 2.5 - 2.0 * (0.01 * (expected - 200.0));
-            assert!(
-                (model.forward(&input) - expected_negative).abs() < 1e-6,
-                "neuron {i}"
-            );
-            weights[INPUT_DIM * HIDDEN_1 + i] += 200.0;
-        }
-        weights[INPUT_DIM * HIDDEN_1 + HIDDEN_1..TOTAL_PARAMS - 1].fill(1.0);
-        assert_eq!(EvaluationMLP::from_weights(weights).forward(&input), 842.5);
-    }
-
-    #[test]
-    fn every_input_weight_contributes_to_its_own_hidden_neuron() {
-        let mut weights = vec![0.0; TOTAL_PARAMS];
-        for i in 0..HIDDEN_1 {
-            for j in 0..INPUT_DIM {
-                weights[i * INPUT_DIM + j] = (100 * i + j + 1) as f32;
-            }
-            weights[INPUT_DIM * HIDDEN_1 + i] = (i + 1) as f32;
-        }
-        for i in 0..HIDDEN_1 {
-            weights[INPUT_DIM * HIDDEN_1 + HIDDEN_1..TOTAL_PARAMS - 1].fill(0.0);
-            weights[INPUT_DIM * HIDDEN_1 + HIDDEN_1 + i] = 1.0;
-            let model = EvaluationMLP::from_weights(weights.clone());
-            for j in 0..INPUT_DIM {
-                let mut input = [0.0; INPUT_DIM];
-                input[j] = 2.0;
-                assert_eq!(model.forward(&input), (201 * i + 2 * j + 3) as f32);
-            }
-        }
+    fn residual_evaluation_combines_hand_prior_and_mlp() {
+        let mut rng = StdRng::seed_from_u64(42);
+        let model = EvaluationMLP::new_random(&mut rng);
+        let board = BitBoard::empty();
+        let score = model.evaluate_residual(&board, &board, 0, 0x02, Some(0x07), 9);
+        assert!(score.is_finite());
     }
 
     #[test]

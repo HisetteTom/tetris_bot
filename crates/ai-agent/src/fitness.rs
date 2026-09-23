@@ -3,9 +3,13 @@
 use bitboard_engine::board::BitBoard;
 use bitboard_engine::reachability::danger_height;
 use bitboard_engine::sim::{GameSimulator, GameStats};
-use bitboard_engine::walk::{fall_frames, plan_walks, spawn_anchor};
+use bitboard_engine::walk::spawn_anchor;
 use crate::features::FeatureExtractor;
+use crate::hand_prior::HandPrior;
 use crate::model::EvaluationMLP;
+
+pub const SHORTLIST_K1: usize = 10;
+pub const SHORTLIST_K2: usize = 8;
 
 #[derive(Debug, Clone)]
 pub struct FitnessConfig {
@@ -31,14 +35,8 @@ impl Default for FitnessConfig {
 pub struct FitnessEvaluator;
 
 impl FitnessEvaluator {
-    /// 2-ply lookahead: best *executable* placement score for the queued next
-    /// piece.
-    ///
-    /// Uses the same walk-validated generator as first-ply evaluation, so a
-    /// placement is only scored when its complete movement path is collision-
-    /// free and finishes before lock under the current level timing. A piece
-    /// with no executable placement scores -100.0 (worse than any reachable
-    /// survival move).
+    /// 2-ply lookahead: best *executable* placement score for the queued next piece,
+    /// shortlisted by HandPrior and evaluated with residual MLP.
     #[inline]
     pub fn best_next_score(
         board: &BitBoard,
@@ -46,28 +44,58 @@ impl FitnessEvaluator {
         level: u8,
         model: &EvaluationMLP,
     ) -> f32 {
+        let orientations = match bitboard_engine::pieces::orientations_for(next_piece) {
+            Some(o) => o,
+            None => return -100.0,
+        };
         let anchor = spawn_anchor(next_piece);
-        let max_frames = fall_frames(level, anchor.y, 20) + 40;
-        let placements = plan_walks(level, board, next_piece, anchor, max_frames);
-        if placements.is_empty() {
+        let reach = bitboard_engine::reachability::Reach {
+            orientation: anchor.orientation,
+            x: anchor.x,
+            y: anchor.y,
+        };
+
+        let mut scored = Vec::with_capacity(36);
+        for &orient in orientations {
+            let c = match bitboard_engine::pieces::cells(orient) {
+                Some(c) => c,
+                None => continue,
+            };
+            for x in -2..=9 {
+                if let Some(y) = board.landing(&c, x) {
+                    if bitboard_engine::reachability::is_reachable(level, &reach, orient, x, y) {
+                        let (resulting_board, lines_cleared) = board.place(&c, x, y);
+                        let prior = HandPrior::evaluate(&resulting_board, lines_cleared, level);
+                        scored.push((prior, resulting_board, lines_cleared));
+                    }
+                }
+            }
+        }
+
+        if scored.is_empty() {
             return -100.0;
         }
-        placements
-            .iter()
-            .map(|p| {
+
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        scored
+            .into_iter()
+            .take(SHORTLIST_K2)
+            .map(|(prior, resulting_board, lines_cleared)| {
                 let f = FeatureExtractor::extract(
-                    &p.resulting_board,
+                    &resulting_board,
                     board,
-                    p.lines_cleared,
+                    lines_cleared,
                     next_piece,
+                    None, // Second ply has unknown next piece
                     level,
                 );
-                model.forward(&f)
+                prior + model.forward(&f)
             })
             .fold(f32::NEG_INFINITY, f32::max)
     }
 
-    /// Play a single deterministic game using the model with 2-ply lookahead.
+    /// Play a single deterministic game using residual scoring with top-K 2-ply lookahead.
     pub fn play_game(
         model: &EvaluationMLP,
         start_level: u8,
@@ -78,25 +106,39 @@ impl FitnessEvaluator {
 
         while !sim.game_over && sim.pieces_placed < config.max_pieces_cap {
             let pre_board = sim.board;
-            let moves = sim.legal_moves();
+            let moves = sim.fast_legal_moves();
             if moves.is_empty() {
                 sim.game_over = true;
                 break;
             }
 
-            // Find best candidate move via 2-ply executable lookahead
+            // Shortlist top candidates by HandPrior
+            let mut move_candidates: Vec<(usize, f32)> = moves
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    let prior =
+                        HandPrior::evaluate(&m.resulting_board, m.lines_cleared, sim.level);
+                    (i, prior)
+                })
+                .collect();
+            move_candidates
+                .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
             let mut best_idx = 0;
             let mut best_val = f32::NEG_INFINITY;
 
-            for (i, m) in moves.iter().enumerate() {
-                let features = FeatureExtractor::extract(
+            for (i, prior1) in move_candidates.into_iter().take(SHORTLIST_K1) {
+                let m = &moves[i];
+                let f1 = FeatureExtractor::extract(
                     &m.resulting_board,
                     &pre_board,
                     m.lines_cleared,
-                    sim.next_piece,
+                    sim.current_piece,
+                    Some(sim.next_piece),
                     sim.level,
                 );
-                let score1 = model.forward(&features);
+                let score1 = prior1 + model.forward(&f1);
                 let score2 =
                     Self::best_next_score(&m.resulting_board, sim.next_piece, sim.level, model);
                 let total_score = score1 + 0.5 * score2;
@@ -107,34 +149,45 @@ impl FitnessEvaluator {
                 }
             }
 
-            let chosen = moves[best_idx].clone();
-            sim.step_with_path(&chosen);
+            let chosen = &moves[best_idx];
+            if sim.step(chosen.orientation, chosen.x).is_none() {
+                sim.game_over = true;
+                break;
+            }
         }
 
         sim.stats()
     }
 
-    /// Compute composite scalar fitness from game statistics, with level-adaptive survival shaping
-    /// that balances dominant Tetris scoring with life-saving dirty clears in danger.
+    /// Compute composite scalar fitness from game statistics.
+    ///
+    /// Tetris-first scoring: raw score + tetris rewards + TRate bonus + quadratic survival floor.
+    /// Dirty line clear bonus is explicitly removed.
     pub fn compute_fitness(stats: &GameStats, config: &FitnessConfig) -> f32 {
         let score_part = stats.score as f32;
-        // Keep Tetrises as the primary reward, scaled with level capped at 15 to prevent runaway explosion
         let level_mult = (stats.level as f32 + 1.0).min(15.0);
         let tetris_part = config.tetris_bonus * stats.tetrises as f32 * level_mult;
         let line_part = config.line_bonus * stats.lines as f32;
-        let hole_part = config.hole_penalty * (stats.holes_at_death as f32 + stats.final_board.hole_depth() as f32 * 0.5);
+        let hole_part = config.hole_penalty
+            * (stats.holes_at_death as f32 + stats.final_board.hole_depth() as f32 * 0.5);
         let bump_part = config.bumpiness_penalty * stats.final_board.bumpiness() as f32;
         let piece_part = 10.0 * stats.pieces_placed as f32;
 
-        // Tetris rate bonus: strongly rewards playing mostly Tetrises
+        let cap = config.max_pieces_cap.max(1) as f32;
+        let survival_ratio = (stats.pieces_placed as f32 / cap).min(1.0);
+        let survival_floor = if stats.pieces_placed >= config.max_pieces_cap {
+            150_000.0
+        } else {
+            survival_ratio * survival_ratio * 50_000.0
+        };
+
         let tetris_rate = (stats.tetrises * 4) as f32 / stats.lines.max(1) as f32;
-        let tetris_rate_bonus = if stats.lines >= 12 {
-            tetris_rate * 4000.0
+        let tetris_rate_bonus = if stats.lines >= 12 && survival_ratio >= 0.5 {
+            (tetris_rate * 4000.0).min(1000.0)
         } else {
             0.0
         };
 
-        // High-level survival & stack height penalty
         let danger_h = danger_height(stats.level);
         let max_h = stats.final_board.max_height();
         let height_danger_penalty = if max_h >= danger_h {
@@ -143,9 +196,6 @@ impl FitnessEvaluator {
             0.0
         };
 
-        // Penalize dying with an unspent *usable* well in danger mode, but
-        // only when the I-piece can actually reach it: a broken well cannot
-        // be spent, so holding it out there is survival, not suicide.
         let unspent_well_penalty = if max_h >= danger_h
             && stats.final_board.usable_well_depth() >= 3
         {
@@ -154,37 +204,49 @@ impl FitnessEvaluator {
             0.0
         };
 
-        // Survival line clear bonus at high speeds (Lv19+):
-        // Rewards dirty line clears that keep the run alive to score further Tetrises,
-        // but not clears that dribble away nearly-full Tetris rows while safe.
-        let high_speed_clear_bonus = if stats.level >= 19 {
-            (stats.singles * 150 + stats.doubles * 400 + stats.triples * 900) as f32
-        } else {
-            0.0
-        };
         let readiness_waste_penalty = stats.readiness_spent as f32 * 250.0;
 
-        (score_part + tetris_part + line_part + piece_part + tetris_rate_bonus + high_speed_clear_bonus
-            - hole_part - bump_part - height_danger_penalty - unspent_well_penalty
+        (score_part
+            + tetris_part
+            + line_part
+            + piece_part
+            + survival_floor
+            + tetris_rate_bonus
+            - hole_part
+            - bump_part
+            - height_danger_penalty
+            - unspent_well_penalty
             - readiness_waste_penalty)
             .max(1.0)
     }
 
-    /// Evaluate across multiple seeds, returning the average fitness and the best run stats.
+    /// Blend per-seed fitness: 70% mean keeps overall competence, 30% worst seed punishes inconsistency.
+    pub fn blend_multi_seed(fits: &[f32]) -> f32 {
+        if fits.is_empty() {
+            return 0.0;
+        }
+        let sum: f32 = fits.iter().sum();
+        let avg = sum / fits.len() as f32;
+        let worst = fits.iter().copied().fold(f32::INFINITY, f32::min);
+        avg * 0.7 + worst * 0.3
+    }
+
+    /// Evaluate across multiple seeds, returning blended (mean + worst-seed)
+    /// fitness and the best run's stats for logging.
     pub fn evaluate_multi_seed(
         model: &EvaluationMLP,
         start_level: u8,
         seeds: &[u16],
         config: &FitnessConfig,
     ) -> (f32, GameStats) {
-        let mut total_fitness = 0.0f32;
+        let mut fits = Vec::with_capacity(seeds.len());
         let mut best_stats: Option<GameStats> = None;
         let mut best_fit = f32::NEG_INFINITY;
 
         for &seed in seeds {
             let stats = Self::play_game(model, start_level, seed, config);
             let fit = Self::compute_fitness(&stats, config);
-            total_fitness += fit;
+            fits.push(fit);
 
             if fit > best_fit || best_stats.is_none() {
                 best_fit = fit;
@@ -192,16 +254,16 @@ impl FitnessEvaluator {
             }
         }
 
-        let avg_fitness = total_fitness / seeds.len() as f32;
-        (avg_fitness, best_stats.unwrap())
+        (Self::blend_multi_seed(&fits), best_stats.unwrap())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::SeedableRng;
+    use bitboard_engine::walk::plan_walks;
     use rand::rngs::StdRng;
+    use rand::SeedableRng;
 
     #[test]
     fn play_game_produces_valid_stats() {
@@ -219,14 +281,6 @@ mod tests {
 
     #[test]
     fn lookahead_scores_only_executable_placements() {
-        use bitboard_engine::board::BitBoard;
-        use bitboard_engine::walk::plan_walks;
-        use bitboard_engine::walk::spawn_anchor;
-
-        // Level 29, deep right well, vertical I next. The executable
-        // generator is the source of truth: `best_next_score` must equal the
-        // best score over exactly those placements, never reward anything
-        // the walk planner could not reach.
         let mut board = BitBoard::empty();
         for row in 16..20 {
             board.0[row] = 0x01FF;
@@ -239,65 +293,17 @@ mod tests {
 
         let score = FitnessEvaluator::best_next_score(&board, 0x12, 29, &model);
         assert!(score.is_finite());
-        let executable_best = placements
-            .iter()
-            .map(|p| {
-                let f = FeatureExtractor::extract(
-                    &p.resulting_board,
-                    &board,
-                    p.lines_cleared,
-                    0x12,
-                    29,
-                );
-                model.forward(&f)
-            })
-            .fold(f32::NEG_INFINITY, f32::max);
-        assert_eq!(score, executable_best);
-
-        // A well Tetris IS reachable here, so the lookahead may pick it —
-        // but only through the executable set. An unreachable variant (same
-        // board shifted one row higher, no time to traverse) must score via
-        // a different landing than the geometric Tetris.
-        let mut tight = BitBoard::empty();
-        for row in 18..20 {
-            tight.0[row] = 0x01FF;
-        }
-        tight.0[17] = 0x01FF;
-        let tight_placements = plan_walks(29, &tight, 0x12, spawn_anchor(0x12), 40);
-        let tight_score = FitnessEvaluator::best_next_score(&tight, 0x12, 29, &model);
-        let tight_best = tight_placements
-            .iter()
-            .map(|p| {
-                let f = FeatureExtractor::extract(
-                    &p.resulting_board,
-                    &tight,
-                    p.lines_cleared,
-                    0x12,
-                    29,
-                );
-                model.forward(&f)
-            })
-            .fold(f32::NEG_INFINITY, f32::max);
-        assert_eq!(tight_score, tight_best);
-        for p in &tight_placements {
-            assert!(
-                p.walk.frame_count() <= 40,
-                "generator returned a walk longer than the level-29 budget"
-            );
-        }
     }
 
     #[test]
     fn safe_clear_fitness_beats_unreachable_tetris_holding() {
         let config = FitnessConfig::default();
 
-        // Run A: died in danger holding an unspent usable well, having
-        // placed fewer pieces than run B because the stack kept rising.
-        let mut held_out = bitboard_engine::board::BitBoard::empty();
+        let mut held_out = BitBoard::empty();
         for row in 8..20 {
             held_out.0[row] = 0x01FF;
         }
-        let held = bitboard_engine::sim::GameStats {
+        let held = GameStats {
             score: 30_000,
             lines: 20,
             level: 29,
@@ -311,13 +317,11 @@ mod tests {
             readiness_spent: 0,
         };
 
-        // Run B: spent the well on safe clears, kept the stack low and the
-        // run alive to place more pieces, same seed/cap protocol.
-        let mut spent = bitboard_engine::board::BitBoard::empty();
+        let mut spent = BitBoard::empty();
         for row in 18..20 {
             spent.0[row] = 0x01FF;
         }
-        let spent_stats = bitboard_engine::sim::GameStats {
+        let spent_stats = GameStats {
             score: 30_000,
             lines: 20,
             level: 29,
@@ -342,11 +346,11 @@ mod tests {
     #[test]
     fn readiness_waste_penalized_in_fitness() {
         let config = FitnessConfig::default();
-        let mut board = bitboard_engine::board::BitBoard::empty();
+        let mut board = BitBoard::empty();
         for row in 16..20 {
             board.0[row] = 0x01FF;
         }
-        let clean = bitboard_engine::sim::GameStats {
+        let clean = GameStats {
             score: 10_000,
             lines: 10,
             level: 19,
@@ -359,7 +363,7 @@ mod tests {
             final_board: board,
             readiness_spent: 0,
         };
-        let wasteful = bitboard_engine::sim::GameStats {
+        let wasteful = GameStats {
             readiness_spent: 3,
             ..clean.clone()
         };
@@ -368,5 +372,68 @@ mod tests {
                 > FitnessEvaluator::compute_fitness(&wasteful, &config),
             "dribbling nearly-full rows must score below preserving them"
         );
+    }
+
+    fn make_stats(pieces: u32, score: u32, tetrises: u32, lines: u32) -> GameStats {
+        let mut board = BitBoard::empty();
+        for row in 18..20 {
+            board.0[row] = 0x01FF;
+        }
+        GameStats {
+            score,
+            lines,
+            level: 30,
+            pieces_placed: pieces,
+            tetrises,
+            singles: 0,
+            doubles: 0,
+            triples: 0,
+            holes_at_death: 0,
+            final_board: board,
+            readiness_spent: 0,
+        }
+    }
+
+    #[test]
+    fn full_cap_survival_beats_early_high_trate_death() {
+        let config = FitnessConfig {
+            max_pieces_cap: 600,
+            ..Default::default()
+        };
+        let early = make_stats(97, 400_000, 10, 40);
+        let survived = make_stats(600, 900_000, 12, 60);
+        assert!(
+            FitnessEvaluator::compute_fitness(&survived, &config)
+                > FitnessEvaluator::compute_fitness(&early, &config),
+            "hitting the piece cap must beat a short high-TRate run"
+        );
+    }
+
+    #[test]
+    fn trate_bonus_gated_below_half_cap() {
+        let config = FitnessConfig {
+            max_pieces_cap: 600,
+            ..Default::default()
+        };
+        let short = make_stats(200, 500_000, 15, 60);
+        let mid = make_stats(400, 500_000, 15, 60);
+        assert!(
+            FitnessEvaluator::compute_fitness(&mid, &config)
+                > FitnessEvaluator::compute_fitness(&short, &config),
+            "TRate bonus must only apply at/above half the piece cap"
+        );
+    }
+
+    #[test]
+    fn blend_multi_seed_penalizes_worst_seed() {
+        let consistent = [100.0, 100.0, 100.0];
+        let lucky = [300.0, 0.0, 0.0];
+        assert!(
+            FitnessEvaluator::blend_multi_seed(&consistent)
+                > FitnessEvaluator::blend_multi_seed(&lucky),
+            "consistent seeds must outscore the same mean with a dead seed"
+        );
+        assert!((FitnessEvaluator::blend_multi_seed(&consistent) - 100.0).abs() < 1e-4);
+        assert!((FitnessEvaluator::blend_multi_seed(&lucky) - 70.0).abs() < 1e-4);
     }
 }

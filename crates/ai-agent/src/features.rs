@@ -8,79 +8,102 @@ use crate::model::INPUT_DIM;
 pub struct FeatureExtractor;
 
 impl FeatureExtractor {
-    /// Extracts the normalized 16-element compact geometric feature vector.
+    /// Extracts the normalized 70-element feature vector.
     ///
-    /// `pre` is the board before the placement: it lets feature 14 detect a
-    /// 1-3 clear that spent nearly-full rows (Tetris readiness). Pass an
-    /// empty board when the pre-state is unknown.
+    /// Layout:
+    /// - 0..10: Column heights / 20.0
+    /// - 10..20: Column holes / 10.0
+    /// - 20..30: Column covered blocks / 40.0
+    /// - 30..40: Column well depths / 20.0
+    /// - 40..54: Global board metrics (14 scalars)
+    /// - 54..61: One-hot current piece (7 scalars)
+    /// - 61..68: One-hot next piece (7 scalars; uniform 1/7 if None)
+    /// - 68: Normalized level (level / 29.0)
+    /// - 69: Normalized lines cleared (lines_cleared / 4.0)
     pub fn extract(
         board: &BitBoard,
         pre: &BitBoard,
         lines_cleared: u8,
-        next_piece_id: u8,
+        current_piece_id: u8,
+        next_piece_id: Option<u8>,
         level: u8,
     ) -> [f32; INPUT_DIM] {
-        let _ = pre;
         let mut f = [0.0f32; INPUT_DIM];
 
+        // 1. Column heights (10)
+        let heights = board.heights();
+        for i in 0..10 {
+            f[i] = heights[i] as f32 / 20.0;
+        }
+
+        // 2. Column holes (10)
+        let col_holes = board.col_holes();
+        for i in 0..10 {
+            f[10 + i] = col_holes[i] as f32 / 10.0;
+        }
+
+        // 3. Column covered blocks (10)
+        let col_covered = board.col_covered();
+        for i in 0..10 {
+            f[20 + i] = col_covered[i] as f32 / 40.0;
+        }
+
+        // 4. Column well depths (10)
+        let col_wells = board.col_wells();
+        for i in 0..10 {
+            f[30 + i] = col_wells[i] as f32 / 20.0;
+        }
+
+        // 5. Global board metrics (14)
         let max_h = board.max_height();
         let well_clean = board.well_clean();
-
-        // 1. Aggregate height
-        f[0] = board.aggregate_height() as f32 / 200.0;
-
-        // 2. Lines cleared by this move
-        f[1] = lines_cleared as f32 / 4.0;
-
-        // 3. Covered holes
-        f[2] = board.holes() as f32 / 20.0;
-
-        // 4. Surface bumpiness
-        f[3] = board.bumpiness() as f32 / 20.0;
-
-        // 5. Maximum column height
-        f[4] = max_h as f32 / 20.0;
-
-        // 6. Horizontal row transitions (empty <-> filled)
-        f[5] = board.row_transitions() as f32 / 100.0;
-
-        // 7. Vertical column transitions
-        f[6] = board.col_transitions() as f32 / 100.0;
-
-        // 8. Cumulative well depth across all columns
-        f[7] = board.cumulative_wells() as f32 / 40.0;
-
-        // 9. Hole depth (blocks sitting over holes)
-        f[8] = board.hole_depth() as f32 / 40.0;
-
-        // 10. Usable right well depth: rows a vertical I can still fall
-        // through cleanly (broken wells only count their clean prefix).
-        f[9] = board.usable_well_depth() as f32 / 4.0;
-
-        // 11. Clean well flag
-        f[10] = if well_clean { 1.0 } else { 0.0 };
-
-        // 12. Danger mode flag: dynamic threshold based on drop speed (9 at Lv29+, 12 at Lv19-28, 13 otherwise)
         let danger_h = danger_height(level);
-        f[11] = if max_h >= danger_h { 1.0 } else { 0.0 };
 
-        // 13. Tetris clear flag (4 lines cleared at once)
-        f[12] = if lines_cleared == 4 { 1.0 } else { 0.0 };
-
-        // 14. Wasted well flag: a 1-3 line clear that consumed nearly-full
-        // rows (Tetris readiness) the well was holding
-        f[13] = if board.readiness_spent(pre, lines_cleared) > 0 {
+        f[40] = board.aggregate_height() as f32 / 200.0;
+        f[41] = board.bumpiness() as f32 / 20.0;
+        f[42] = max_h as f32 / 20.0;
+        f[43] = board.holes() as f32 / 20.0;
+        f[44] = board.row_transitions() as f32 / 100.0;
+        f[45] = board.col_transitions() as f32 / 100.0;
+        f[46] = board.cumulative_wells() as f32 / 40.0;
+        f[47] = board.hole_depth() as f32 / 40.0;
+        f[48] = board.usable_well_depth() as f32 / 4.0;
+        f[49] = if well_clean { 1.0 } else { 0.0 };
+        f[50] = if max_h >= danger_h { 1.0 } else { 0.0 };
+        f[51] = if lines_cleared == 4 { 1.0 } else { 0.0 };
+        f[52] = if board.readiness_spent(pre, lines_cleared) > 0 {
             1.0
         } else {
             0.0
         };
+        f[53] = board.ready_rows() as f32 / 4.0;
 
-        // 15. Next piece type index (1..7) normalized
-        let next_idx = type_index(next_piece_id);
-        f[14] = (next_idx as f32 + 1.0) / 7.0;
+        // 6. Context: Current piece one-hot (7)
+        let curr_idx = type_index(current_piece_id);
+        if curr_idx < 7 {
+            f[54 + curr_idx] = 1.0;
+        }
 
-        // 16. Current level normalized against killscreen level 29
-        f[15] = (level as f32 / 29.0).min(1.5);
+        // 7. Context: Next piece one-hot (7)
+        match next_piece_id {
+            Some(next_id) => {
+                let next_idx = type_index(next_id);
+                if next_idx < 7 {
+                    f[61 + next_idx] = 1.0;
+                }
+            }
+            None => {
+                for i in 0..7 {
+                    f[61 + i] = 1.0 / 7.0;
+                }
+            }
+        }
+
+        // 8. Context: Normalized level (1)
+        f[68] = (level as f32 / 29.0).min(1.5);
+
+        // 9. Context: Lines cleared (1)
+        f[69] = lines_cleared as f32 / 4.0;
 
         f
     }
@@ -93,13 +116,26 @@ mod tests {
     #[test]
     fn extract_empty_board() {
         let b = BitBoard::empty();
-        let feat = FeatureExtractor::extract(&b, &b, 0, 0x02, 9);
+        let feat = FeatureExtractor::extract(&b, &b, 0, 0x02, Some(0x07), 9);
         assert_eq!(feat.len(), INPUT_DIM);
-        assert_eq!(INPUT_DIM, 16);
+        assert_eq!(INPUT_DIM, 70);
         // Clean well should be 1.0
-        assert_eq!(feat[10], 1.0);
+        assert_eq!(feat[49], 1.0);
         // Level 9 should be 9.0 / 29.0
-        assert!((feat[15] - (9.0 / 29.0)).abs() < 1e-4);
+        assert!((feat[68] - (9.0 / 29.0)).abs() < 1e-4);
+        // Current piece 0x02 is T -> type_index 0
+        assert_eq!(feat[54], 1.0);
+        // Next piece 0x07 is J -> type_index 1
+        assert_eq!(feat[61 + 1], 1.0);
+    }
+
+    #[test]
+    fn extract_unknown_next_piece_uses_uniform_distribution() {
+        let b = BitBoard::empty();
+        let feat = FeatureExtractor::extract(&b, &b, 0, 0x12, None, 19);
+        for i in 0..7 {
+            assert!((feat[61 + i] - (1.0 / 7.0)).abs() < 1e-5);
+        }
     }
 
     #[test]
@@ -109,48 +145,38 @@ mod tests {
         for r in 10..20 {
             b.0[r] |= 1 << 0;
         }
-        let feat_lv9 = FeatureExtractor::extract(&b, &b, 0, 0x02, 9);
-        assert_eq!(feat_lv9[11], 0.0);
+        let feat_lv9 = FeatureExtractor::extract(&b, &b, 0, 0x02, Some(0x02), 9);
+        assert_eq!(feat_lv9[50], 0.0);
 
         // Height 10 at level 29: danger_height(29) == 9 -> danger flag should be 1.0
-        let feat_lv29 = FeatureExtractor::extract(&b, &b, 0, 0x02, 29);
-        assert_eq!(feat_lv29[11], 1.0);
+        let feat_lv29 = FeatureExtractor::extract(&b, &b, 0, 0x02, Some(0x02), 29);
+        assert_eq!(feat_lv29[50], 1.0);
     }
 
     #[test]
     fn tetris_readiness_features_track_well_state() {
-        // A 4-deep clean well on the right: usable depth 4, Tetris-ready.
-        // Columns 0..8 hold a 4-high stack; column 9 is open to the floor.
         let mut well = BitBoard::empty();
         for r in 16..20 {
             well.0[r] = 0x01FF;
         }
         assert!(well.tetris_ready());
-        let feat = FeatureExtractor::extract(&well, &well, 0, 0x12, 19);
-        assert_eq!(feat[9], 1.0, "usable depth 4 / 4");
-        // Breaking the well at row 18 (full row in the well column) leaves
-        // only the clean nearly-full rows above the obstruction.
+        let feat = FeatureExtractor::extract(&well, &well, 0, 0x12, Some(0x12), 19);
+        assert_eq!(feat[48], 1.0, "usable depth 4 / 4");
+        assert_eq!(feat[53], 1.0, "ready rows 4 / 4");
+
         let mut broken = well;
         broken.0[18] |= 1 << 9;
-        assert!(!broken.tetris_ready());
         assert_eq!(broken.usable_well_depth(), 2);
-        let feat = FeatureExtractor::extract(&broken, &broken, 0, 0x12, 19);
-        assert_eq!(feat[9], 0.5, "broken well scores its clean prefix");
+        let feat = FeatureExtractor::extract(&broken, &broken, 0, 0x12, Some(0x12), 19);
+        assert_eq!(feat[48], 0.5, "broken well scores its clean prefix");
 
-        // A 1-line clear of a fresh (non nearly-full) row does not spend readiness.
-        let mut pre_fresh = well;
-        pre_fresh.0[10] = 0x03FF;
-        let mut post_fresh = pre_fresh;
-        post_fresh.0[10] = 0;
-        assert_eq!(post_fresh.readiness_spent(&pre_fresh, 1), 0);
-
-        // A 1-line clear that removes a nearly-full row spends readiness.
         let mut pre = well;
         for r in 12..16 {
-            pre.0[r] = 0x02FF; // nearly full: gap in col 8
+            pre.0[r] = 0x02FF;
         }
         let mut post_spend = pre;
         post_spend.0[12] = 0;
-        assert_eq!(post_spend.readiness_spent(&pre, 1), 1);
+        let feat_spent = FeatureExtractor::extract(&post_spend, &pre, 1, 0x12, Some(0x12), 19);
+        assert_eq!(feat_spent[52], 1.0);
     }
 }

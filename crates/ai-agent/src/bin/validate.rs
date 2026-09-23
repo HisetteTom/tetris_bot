@@ -13,7 +13,7 @@ fn parse_args() -> (Option<PathBuf>, u8, u32, usize, bool) {
     let args: Vec<String> = std::env::args().collect();
     let mut checkpoint = None;
     let mut level = 30u8;
-    let mut cap = 600u32;
+    let mut cap = 3000u32;
     let mut seed_count = 10usize;
     let mut drought = false;
     let mut i = 1;
@@ -33,7 +33,7 @@ fn parse_args() -> (Option<PathBuf>, u8, u32, usize, bool) {
             }
             "--cap" => {
                 if i + 1 < args.len() {
-                    cap = args[i + 1].parse().unwrap_or(600);
+                    cap = args[i + 1].parse().unwrap_or(3000);
                     i += 1;
                 }
             }

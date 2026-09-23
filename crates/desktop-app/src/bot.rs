@@ -41,11 +41,11 @@ const BUTTONS: [Button; 8] = [
 ];
 
 // Indices into `BUTTONS`.
-const BTN_A: usize = 0;
-const BTN_B: usize = 1;
-const BTN_DOWN: usize = 5;
-const BTN_LEFT: usize = 6;
-const BTN_RIGHT: usize = 7;
+pub(crate) const BTN_A: usize = 0;
+pub(crate) const BTN_B: usize = 1;
+pub(crate) const BTN_DOWN: usize = 5;
+pub(crate) const BTN_LEFT: usize = 6;
+pub(crate) const BTN_RIGHT: usize = 7;
 
 /// Every button released.
 pub(crate) fn no_input() -> Pad {

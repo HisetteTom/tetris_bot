@@ -250,6 +250,68 @@ impl BitBoard {
         pre_nearly.saturating_sub(post_nearly).min(lines_cleared)
     }
 
+    /// Count of clean nearly-full rows whose only gap is column 9 (well column).
+    #[inline]
+    pub fn ready_rows(&self) -> u8 {
+        self.0
+            .iter()
+            .filter(|&&row| {
+                let filled = row & FULL_ROW;
+                filled.count_ones() == 9 && (row & (1 << WELL_COL)) == 0
+            })
+            .count() as u8
+    }
+
+    /// Count of holes per column (empty cells covered by at least one filled cell above).
+    #[inline]
+    pub fn col_holes(&self) -> [u8; 10] {
+        let mut holes = [0u8; 10];
+        for col in 0..10 {
+            let mut covered = false;
+            for row in 0..20 {
+                if self.0[row] & (1 << col) != 0 {
+                    covered = true;
+                } else if covered {
+                    holes[col] += 1;
+                }
+            }
+        }
+        holes
+    }
+
+    /// Count of filled blocks sitting directly above holes per column.
+    #[inline]
+    pub fn col_covered(&self) -> [u8; 10] {
+        let mut covered_counts = [0u8; 10];
+        for col in 0..10 {
+            let mut blocks_above = 0u8;
+            for row in 0..20 {
+                if (self.0[row] & (1 << col)) != 0 {
+                    blocks_above += 1;
+                } else if blocks_above > 0 {
+                    covered_counts[col] = covered_counts[col].saturating_add(blocks_above);
+                }
+            }
+        }
+        covered_counts
+    }
+
+    /// Well depth for each column (how much deeper this column is than min of its neighbors).
+    #[inline]
+    pub fn col_wells(&self) -> [u8; 10] {
+        let h = self.heights();
+        let mut wells = [0u8; 10];
+        for c in 0..10 {
+            let left_h = if c == 0 { 20 } else { h[c - 1] };
+            let right_h = if c == 9 { 20 } else { h[c + 1] };
+            let min_n = left_h.min(right_h);
+            if min_n > h[c] {
+                wells[c] = (min_n - h[c]).min(20);
+            }
+        }
+        wells
+    }
+
     /// Horizontal transitions between occupied and empty cells across all rows.
     /// Walls (col -1 and col 10) are treated as occupied.
     #[inline]
@@ -381,5 +443,29 @@ mod tests {
         assert_eq!(b.holes(), 1);
         assert_eq!(b.hole_depth(), 1);
         assert_eq!(b.col_transitions(), 2); // 17->18 (filled->empty), 18->19 (empty->filled)
+    }
+
+    #[test]
+    fn column_features_and_ready_rows() {
+        let mut b = BitBoard::empty();
+        // Col 0 has blocks at row 17 and 19 (hole at 18)
+        b.0[17] |= 1 << 0;
+        b.0[19] |= 1 << 0;
+        let holes = b.col_holes();
+        assert_eq!(holes[0], 1);
+        assert_eq!(holes[1], 0);
+
+        let covered = b.col_covered();
+        assert_eq!(covered[0], 1); // 1 block above hole
+        assert_eq!(covered[1], 0);
+
+        // Fill columns 0..9 with nearly-full rows at rows 16..20 (gap in col 9)
+        let mut well_board = BitBoard::empty();
+        for r in 16..20 {
+            well_board.0[r] = 0x01FF; // bits 0..8 set
+        }
+        assert_eq!(well_board.ready_rows(), 4);
+        let col_wells = well_board.col_wells();
+        assert_eq!(col_wells[9], 4);
     }
 }

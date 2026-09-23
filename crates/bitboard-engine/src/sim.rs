@@ -119,6 +119,53 @@ impl GameSimulator {
         candidates
     }
 
+    /// Fast candidate generation for high-speed headless training and 2-ply lookahead.
+    ///
+    /// Evaluates bitboard landing and kinematic reachability directly without running
+    /// the full BFS controller path generator.
+    pub fn fast_legal_moves(&self) -> Vec<MoveCandidate> {
+        self.fast_moves_for_piece(self.current_piece, &self.board)
+    }
+
+    /// Fast candidate generation for an arbitrary piece and board state.
+    pub fn fast_moves_for_piece(&self, piece: u8, board: &BitBoard) -> Vec<MoveCandidate> {
+        let mut candidates = Vec::with_capacity(36);
+        let orientations = match crate::pieces::orientations_for(piece) {
+            Some(o) => o,
+            None => return candidates,
+        };
+        let anchor = spawn_anchor(piece);
+        let reach = crate::reachability::Reach {
+            orientation: anchor.orientation,
+            x: anchor.x,
+            y: anchor.y,
+        };
+
+        for &orient in orientations {
+            let c = match cells(orient) {
+                Some(c) => c,
+                None => continue,
+            };
+            for x in -2..=9 {
+                if let Some(y) = board.landing(&c, x) {
+                    if crate::reachability::is_reachable(self.level, &reach, orient, x, y) {
+                        let (resulting_board, lines_cleared) = board.place(&c, x, y);
+                        candidates.push(MoveCandidate {
+                            piece,
+                            orientation: orient,
+                            x,
+                            y,
+                            resulting_board,
+                            lines_cleared,
+                            walk: Walk::default(),
+                        });
+                    }
+                }
+            }
+        }
+        candidates
+    }
+
     /// Apply a chosen placement (orientation, x). Returns lines cleared or None if invalid.
     pub fn step(&mut self, orientation: u8, x: i8) -> Option<u8> {
         let c = cells(orientation)?;
@@ -246,6 +293,9 @@ impl GameSimulator {
     fn lock(&mut self, orientation: u8, x: i8, y: i8) -> u8 {
         let c = cells(orientation).expect("checked by caller");
         let (new_board, lines_cleared) = self.board.place(&c, x, y);
+        self.readiness_spent = self
+            .readiness_spent
+            .saturating_add(new_board.readiness_spent(&self.board, lines_cleared));
         self.board = new_board;
         self.pieces_placed += 1;
         self.apply_clears(lines_cleared);

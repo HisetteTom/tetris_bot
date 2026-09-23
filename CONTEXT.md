@@ -12,7 +12,10 @@ A specialized headless game engine executing NES Tetris piece spawning, collisio
 The deterministic input synthesizer that maps an active tetromino from its spawn anchor to a chosen target $(X, \text{orientation})$ using optimal, frame-timed joypad pulses (`Left`, `Right`, `A`, `B`, `Down`).
 
 ### Reachability Filter
-A geometric and timing constraint evaluator that filters candidate placements by verifying whether the controller walk can complete before gravity forces the piece to lock at the active level's drop cadence.
+A geometric and timing constraint evaluator that filters candidate placements by verifying whether the placement can complete before gravity forces the piece to lock at the active level's drop cadence. Used analytically in headless training via `is_reachable` (microseconds), while the BFS `Controller Walk` generates exact button frames for live emulator execution.
+
+### HandPrior Baseline Heuristic
+A frozen, hardcoded linear heuristic (evaluating column heights, holes, bumpiness, usable right well depth, ready rows, and speed danger) providing instant baseline line-clearing and Tetris-building competence to the Residual MLP architecture from generation 0.
 
 ### Candidate Network
 An individual neural network or parameter vector within an evolutionary population that evaluates post-placement board states and outputs a scalar preference score.

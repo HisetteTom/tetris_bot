@@ -5,6 +5,7 @@ pub mod checkpoint;
 pub mod evolution;
 pub mod features;
 pub mod fitness;
+pub mod hand_prior;
 pub mod model;
 
 pub use benchmark::{
@@ -15,4 +16,5 @@ pub use checkpoint::{CheckpointManager, CheckpointPayload, GenerationMetric};
 pub use evolution::{Population, TrainerConfig};
 pub use features::FeatureExtractor;
 pub use fitness::{FitnessConfig, FitnessEvaluator};
+pub use hand_prior::HandPrior;
 pub use model::{EvaluationMLP, INPUT_DIM};

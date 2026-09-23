@@ -181,12 +181,13 @@ async fn main() {
             },
         );
 
+        let (is_active, active_plan, active_step) = match input_source {
+            InputSource::Human => (false, None, "MANUAL"),
+            InputSource::Bot => (true, bot.plan(), bot.step().label()),
+            InputSource::Ai => (true, ai.plan(), ai.step().label()),
+        };
         if hud_visible {
-            hud::render_bot_hud(
-                matches!(input_source, InputSource::Bot),
-                bot.plan(),
-                bot.step().label(),
-            );
+            hud::render_bot_hud(is_active, active_plan, active_step);
         }
         render_hud(&ram_state, hud_visible);
 

@@ -12,7 +12,8 @@ use bitboard_engine::sim::{GameSimulator, LockResult, MoveCandidate};
 use serde::Serialize;
 
 use crate::features::FeatureExtractor;
-use crate::fitness::FitnessEvaluator;
+use crate::fitness::{FitnessEvaluator, SHORTLIST_K1};
+use crate::hand_prior::HandPrior;
 use crate::model::EvaluationMLP;
 
 /// Spawn orientation ID of the I-piece (last entry of `SPAWN_TABLE`).
@@ -217,17 +218,32 @@ impl Benchmark {
                 break;
             }
 
+            let pre_board = sim.board;
+            let mut move_candidates: Vec<(usize, f32)> = moves
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    let prior =
+                        HandPrior::evaluate(&m.resulting_board, m.lines_cleared, sim.level);
+                    (i, prior)
+                })
+                .collect();
+            move_candidates
+                .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
             let mut best_idx = 0;
             let mut best_val = f32::NEG_INFINITY;
-            for (i, m) in moves.iter().enumerate() {
+            for (i, prior1) in move_candidates.into_iter().take(SHORTLIST_K1) {
+                let m = &moves[i];
                 let features = FeatureExtractor::extract(
                     &m.resulting_board,
-                    &sim.board,
+                    &pre_board,
                     m.lines_cleared,
-                    sim.next_piece,
+                    piece,
+                    Some(next),
                     sim.level,
                 );
-                let score1 = model.forward(&features);
+                let score1 = prior1 + model.forward(&features);
                 let score2 =
                     FitnessEvaluator::best_next_score(&m.resulting_board, next, sim.level, model);
                 let total = score1 + 0.5 * score2;

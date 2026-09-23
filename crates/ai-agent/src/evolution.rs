@@ -24,13 +24,18 @@ pub struct TrainerConfig {
 impl Default for TrainerConfig {
     fn default() -> Self {
         Self {
-            pop_size: 64,
-            elite_count: 8,
-            mutation_rate: 0.12,
-            mutation_sigma: 0.10,
+            pop_size: 128,
+            elite_count: 12,
+            mutation_rate: 0.10,
+            mutation_sigma: 0.06,
             start_level: 9,
-            seeds: vec![0x8988, 0x1234, 0x5678],
-            fitness: FitnessConfig::default(),
+            seeds: (0..8u16)
+                .map(|k| 0x8988u16.wrapping_add(k * 0x1337))
+                .collect(),
+            fitness: FitnessConfig {
+                max_pieces_cap: 500,
+                ..FitnessConfig::default()
+            },
         }
     }
 }
@@ -167,14 +172,14 @@ impl Population {
         let _ = CheckpointManager::append_metric(log_base.join("training_log.jsonl"), &metric);
 
         if is_new_record {
-            let payload = CheckpointPayload {
-                generation: gen,
-                best_model: self.best_model.clone(),
-                best_fitness: self.best_fitness,
-                best_score: self.best_score,
-                best_lines: self.best_lines,
-                population_weights: self.individuals.iter().map(|ind| ind.weights.clone()).collect(),
-            };
+            let payload = CheckpointPayload::new(
+                gen,
+                self.best_model.clone(),
+                self.best_fitness,
+                self.best_score,
+                self.best_lines,
+                self.individuals.iter().map(|ind| ind.weights.clone()).collect(),
+            );
             let _ = CheckpointManager::save_checkpoint(log_base.join("checkpoints/best.bin"), &payload);
             let _ = CheckpointManager::write_death_snapshot(
                 log_base.join(format!("traces/gen_{:04}_record.txt", gen)),
@@ -185,14 +190,14 @@ impl Population {
 
         // Periodic checkpoint
         if gen % 10 == 0 || is_new_record {
-            let payload = CheckpointPayload {
-                generation: gen,
-                best_model: self.best_model.clone(),
-                best_fitness: self.best_fitness,
-                best_score: self.best_score,
-                best_lines: self.best_lines,
-                population_weights: self.individuals.iter().map(|ind| ind.weights.clone()).collect(),
-            };
+            let payload = CheckpointPayload::new(
+                gen,
+                self.best_model.clone(),
+                self.best_fitness,
+                self.best_score,
+                self.best_lines,
+                self.individuals.iter().map(|ind| ind.weights.clone()).collect(),
+            );
             let _ = CheckpointManager::save_checkpoint(log_base.join("checkpoints/latest.bin"), &payload);
         }
 

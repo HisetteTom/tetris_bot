@@ -131,16 +131,12 @@ fn main() {
     let (target_generations, minutes, pop_size, seed_count, level, resume, resume_from, out_dir) =
         parse_args();
 
-    let seeds: Vec<u16> = (0..seed_count)
-        .map(|k| (0x8988u16).wrapping_add(k as u16 * 0x1337))
-        .collect();
-
     let mut config = TrainerConfig {
         pop_size,
         start_level: level,
-        seeds,
-        // Rollouts evaluate all legal landings directly with EvaluationMLP. A 500-piece cap
-        // trains survival and Tetris rate reliably (validate uses --cap 3000).
+        seed_count,
+        rotate_seeds: true,
+        dynamic_curriculum: true,
         fitness: FitnessConfig {
             max_pieces_cap: 500,
             ..FitnessConfig::default()

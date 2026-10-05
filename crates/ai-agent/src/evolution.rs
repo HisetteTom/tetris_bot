@@ -18,6 +18,10 @@ pub struct TrainerConfig {
     pub mutation_sigma: f32,
     pub start_level: u8,
     pub seeds: Vec<u16>,
+    pub seed_count: usize,
+    pub master_seed: u64,
+    pub rotate_seeds: bool,
+    pub dynamic_curriculum: bool,
     pub fitness: FitnessConfig,
 }
 
@@ -29,15 +33,53 @@ impl Default for TrainerConfig {
             mutation_rate: 0.10,
             mutation_sigma: 0.06,
             start_level: 9,
-            seeds: (0..8u16)
-                .map(|k| 0x8988u16.wrapping_add(k * 0x1337))
-                .collect(),
+            seeds: Vec::new(),
+            seed_count: 8,
+            master_seed: 0x1337_CAFE_BEEF,
+            rotate_seeds: true,
+            dynamic_curriculum: true,
             fitness: FitnessConfig {
                 max_pieces_cap: 500,
                 ..FitnessConfig::default()
             },
         }
     }
+}
+
+/// Returns the piece evaluation cap for a given generation according to the dynamic curriculum:
+/// - Phase 1 (gen 1..30): 500 pieces (foundation & survival)
+/// - Phase 2 (gen 31..60): 800 pieces (intermediate marathon)
+/// - Phase 3 (gen 61+): 1,200 pieces (sustained killscreen mastery)
+pub fn piece_cap_for_generation(gen: usize) -> u32 {
+    if gen <= 30 {
+        500
+    } else if gen <= 60 {
+        800
+    } else {
+        1200
+    }
+}
+
+/// Generates deterministic pseudo-random seeds for a given generation.
+/// Guarantees that none of the generated seeds collide with the 10 held-out benchmark seeds.
+pub fn generate_generational_seeds(master_seed: u64, generation: usize, count: usize) -> Vec<u16> {
+    use rand::Rng;
+    let mut h = (master_seed ^ 0x517c_c1b7_2722_0a95).wrapping_add((generation as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    let seed_key = h ^ (h >> 31);
+
+    let mut rng = StdRng::seed_from_u64(seed_key);
+    let mut seeds = Vec::with_capacity(count);
+    let held_out = crate::benchmark::HELD_OUT_SEEDS;
+
+    while seeds.len() < count {
+        let candidate: u16 = rng.gen();
+        if !held_out.contains(&candidate) && !seeds.contains(&candidate) {
+            seeds.push(candidate);
+        }
+    }
+    seeds
 }
 
 pub struct Population {
@@ -104,8 +146,15 @@ impl Population {
         let gen = self.generation;
 
         let start_level = self.config.start_level;
-        let seeds = self.config.seeds.clone();
-        let fitness_cfg = self.config.fitness.clone();
+        let seeds = if !self.config.seeds.is_empty() && !self.config.rotate_seeds {
+            self.config.seeds.clone()
+        } else {
+            generate_generational_seeds(self.config.master_seed, gen, self.config.seed_count)
+        };
+        let mut fitness_cfg = self.config.fitness.clone();
+        if self.config.dynamic_curriculum {
+            fitness_cfg.max_pieces_cap = piece_cap_for_generation(gen);
+        }
 
         // 1. Parallel evaluation of all individuals across Rayon thread pool
         let results: Vec<(usize, f32, bitboard_engine::sim::GameStats)> = self
@@ -239,5 +288,53 @@ impl Population {
 
         self.individuals = new_pop;
         metric
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::benchmark::HELD_OUT_SEEDS;
+
+    #[test]
+    fn seed_generation_is_deterministic() {
+        let master = 0x1337_CAFE_BEEF;
+        let gen1_a = generate_generational_seeds(master, 1, 8);
+        let gen1_b = generate_generational_seeds(master, 1, 8);
+        assert_eq!(gen1_a, gen1_b, "Seeds for the same generation must be deterministic");
+        assert_eq!(gen1_a.len(), 8);
+    }
+
+    #[test]
+    fn generational_seeds_rotate_and_exclude_held_out_seeds() {
+        let master = 0x1337_CAFE_BEEF;
+        let gen1 = generate_generational_seeds(master, 1, 8);
+        let gen2 = generate_generational_seeds(master, 2, 8);
+        let gen3 = generate_generational_seeds(master, 3, 8);
+
+        // Rotating across generations
+        assert_ne!(gen1, gen2, "Seeds must rotate between generation 1 and 2");
+        assert_ne!(gen2, gen3, "Seeds must rotate between generation 2 and 3");
+
+        // Verify none collide with 10 held-out benchmark seeds
+        for seed in gen1.iter().chain(gen2.iter()).chain(gen3.iter()) {
+            assert!(
+                !HELD_OUT_SEEDS.contains(seed),
+                "Generational seeds must never collide with held-out benchmark seeds: {:#06X}",
+                seed
+            );
+        }
+    }
+
+    #[test]
+    fn dynamic_curriculum_scales_piece_caps() {
+        assert_eq!(piece_cap_for_generation(1), 500);
+        assert_eq!(piece_cap_for_generation(20), 500);
+        assert_eq!(piece_cap_for_generation(30), 500);
+        assert_eq!(piece_cap_for_generation(31), 800);
+        assert_eq!(piece_cap_for_generation(50), 800);
+        assert_eq!(piece_cap_for_generation(60), 800);
+        assert_eq!(piece_cap_for_generation(61), 1200);
+        assert_eq!(piece_cap_for_generation(100), 1200);
     }
 }

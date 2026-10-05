@@ -469,17 +469,20 @@ impl Benchmark {
     }
 }
 
+/// Standardized 10 fixed held-out seeds reserved exclusively for benchmark reporting and validation.
+pub const HELD_OUT_SEEDS: [u16; 10] = [
+    0x9C40, 0xB21D, 0x51AB, 0xE077, 0x3F2A, 0x7C81, 0x4093, 0x6E15, 0xD0A2, 0x28F6,
+];
+
+/// Returns the 10 fixed held-out seeds reserved exclusively for benchmark validation.
+pub fn held_out_seeds() -> [u16; 10] {
+    HELD_OUT_SEEDS
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fitness::FitnessConfig;
-
-    fn held_out_seeds() -> Vec<u16> {
-        [
-            0x9C40, 0xB21D, 0x51AB, 0xE077, 0x3F2A, 0x7C81, 0x4093, 0x6E15, 0xD0A2, 0x28F6,
-        ]
-        .to_vec()
-    }
 
     /// Fast-walk is a harness, not the default: this asserts only the invariant
     /// that every walk it plans replays to the predicted lock. It does *not*

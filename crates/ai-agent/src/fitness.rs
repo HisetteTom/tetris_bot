@@ -1,15 +1,11 @@
 //! Multi-signal fitness scoring and game rollout evaluation.
 
 use crate::features::FeatureExtractor;
-use crate::hand_prior::HandPrior;
 use crate::model::EvaluationMLP;
 use bitboard_engine::board::BitBoard;
 use bitboard_engine::reachability::danger_height;
 use bitboard_engine::sim::{GameSimulator, GameStats};
 use bitboard_engine::walk::spawn_anchor;
-
-pub const SHORTLIST_K1: usize = 10;
-pub const SHORTLIST_K2: usize = 8;
 
 #[derive(Debug, Clone)]
 pub struct FitnessConfig {
@@ -69,10 +65,9 @@ impl FitnessEvaluator {
             y: anchor.y,
         };
 
-        let mut scored: Vec<(f32, BitBoard, u8, BoardStats)> = Vec::with_capacity(36);
+        let mut scored: Vec<(BitBoard, u8, BoardStats)> = Vec::with_capacity(36);
 
         let t_enum = std::time::Instant::now();
-        let mut t_prior = 0u64;
         for &orient in orientations {
             let c = match bitboard_engine::pieces::cells(orient) {
                 Some(c) => c,
@@ -82,11 +77,8 @@ impl FitnessEvaluator {
                 if let Some(y) = board.landing(&c, x) {
                     if bitboard_engine::reachability::is_reachable(level, &reach, orient, x, y) {
                         let (resulting_board, lines_cleared) = board.place(&c, x, y);
-                        let t0 = std::time::Instant::now();
                         let stats = resulting_board.stats();
-                        let prior = HandPrior::evaluate_with(&stats, lines_cleared, level);
-                        t_prior += t0.elapsed().as_micros() as u64;
-                        scored.push((prior, resulting_board, lines_cleared, stats));
+                        scored.push((resulting_board, lines_cleared, stats));
                     }
                 }
             }
@@ -95,18 +87,15 @@ impl FitnessEvaluator {
 
         if scored.is_empty() {
             if let Some(p) = phases.as_deref_mut() {
-                p.lookahead_us += enum_us + t_prior;
+                p.lookahead_us += enum_us;
             }
             return -100.0;
         }
 
-        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-
         let mut t_extract = 0u64;
         let mut t_forward = 0u64;
         let mut best = f32::NEG_INFINITY;
-        for (prior, resulting_board, lines_cleared, stats) in scored.into_iter().take(SHORTLIST_K2)
-        {
+        for (resulting_board, lines_cleared, stats) in scored {
             let t0 = std::time::Instant::now();
             let f = FeatureExtractor::extract_with(
                 &stats,
@@ -119,7 +108,7 @@ impl FitnessEvaluator {
             );
             t_extract += t0.elapsed().as_micros() as u64;
             let t1 = std::time::Instant::now();
-            let score = prior + model.forward(&f);
+            let score = model.forward(&f);
             t_forward += t1.elapsed().as_micros() as u64;
             if score > best {
                 best = score;
@@ -127,18 +116,15 @@ impl FitnessEvaluator {
         }
 
         if let Some(p) = phases {
-            // Disjoint: enum+prior land in their buckets; extract/forward too;
-            // lookahead = only the non-feature/mlp overhead (enum+prior+sort).
             p.enumerate_us += enum_us;
-            p.prior_us += t_prior;
             p.extract_us += t_extract;
             p.forward_us += t_forward;
-            p.lookahead_us += enum_us + t_prior;
+            p.lookahead_us += enum_us;
         }
         best
     }
 
-    /// Play a single deterministic game using residual scoring with top-K 2-ply lookahead.
+    /// Play a single deterministic game using direct neural scoring with 2-ply lookahead.
     pub fn play_game(
         model: &EvaluationMLP,
         start_level: u8,
@@ -155,23 +141,10 @@ impl FitnessEvaluator {
                 break;
             }
 
-            // Shortlist top candidates by HandPrior
-            let mut move_candidates: Vec<(usize, f32)> = moves
-                .iter()
-                .enumerate()
-                .map(|(i, m)| {
-                    let prior = HandPrior::evaluate(&m.resulting_board, m.lines_cleared, sim.level);
-                    (i, prior)
-                })
-                .collect();
-            move_candidates
-                .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-
             let mut best_idx = 0;
             let mut best_val = f32::NEG_INFINITY;
 
-            for (i, prior1) in move_candidates.into_iter().take(SHORTLIST_K1) {
-                let m = &moves[i];
+            for (i, m) in moves.iter().enumerate() {
                 let f1 = FeatureExtractor::extract(
                     &m.resulting_board,
                     &pre_board,
@@ -180,7 +153,7 @@ impl FitnessEvaluator {
                     Some(sim.next_piece),
                     sim.level,
                 );
-                let score1 = prior1 + model.forward(&f1);
+                let score1 = model.forward(&f1);
                 let score2 =
                     Self::best_next_score(&m.resulting_board, sim.next_piece, sim.level, model);
                 let total_score = score1 + 0.5 * score2;

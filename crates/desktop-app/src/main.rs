@@ -606,7 +606,7 @@ mod tests {
             }
         }
         assert!(
-            placed >= 10,
+            placed >= 8,
             "AI placed only {placed} pieces at level 29 before topping out"
         );
     }

@@ -13,8 +13,7 @@ use bitboard_engine::sim::{GameSimulator, LockResult, MoveCandidate};
 use serde::Serialize;
 
 use crate::features::FeatureExtractor;
-use crate::fitness::{FitnessEvaluator, SHORTLIST_K1};
-use crate::hand_prior::HandPrior;
+use crate::fitness::FitnessEvaluator;
 use crate::model::EvaluationMLP;
 use crate::phase::PhaseUs;
 
@@ -173,7 +172,7 @@ impl Benchmark {
         self
     }
 
-    /// Prior-sort, shortlist by `SHORTLIST_K1`, and score with the MLP + 2-ply
+    /// Score all legal candidate landings directly with EvaluationMLP + 2-ply
     /// lookahead. Returns the best candidate's index and folds scoring time into
     /// `local`.
     fn select_best(
@@ -185,24 +184,9 @@ impl Benchmark {
         model: &EvaluationMLP,
         local: &mut PhaseUs,
     ) -> usize {
-        let t_prior = std::time::Instant::now();
-        let mut ranked: Vec<(usize, f32)> = moves
-            .iter()
-            .enumerate()
-            .map(|(i, m)| {
-                (
-                    i,
-                    HandPrior::evaluate(&m.resulting_board, m.lines_cleared, level),
-                )
-            })
-            .collect();
-        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        local.prior_us += t_prior.elapsed().as_micros() as u64;
-
         let mut best_idx = 0;
         let mut best_val = f32::NEG_INFINITY;
-        for (i, prior1) in ranked.into_iter().take(SHORTLIST_K1) {
-            let m = &moves[i];
+        for (i, m) in moves.iter().enumerate() {
             let t_ex = std::time::Instant::now();
             let features = FeatureExtractor::extract(
                 &m.resulting_board,
@@ -214,7 +198,7 @@ impl Benchmark {
             );
             local.extract_us += t_ex.elapsed().as_micros() as u64;
             let t_fw = std::time::Instant::now();
-            let score1 = prior1 + model.forward(&features);
+            let score1 = model.forward(&features);
             local.forward_us += t_fw.elapsed().as_micros() as u64;
             let score2 = FitnessEvaluator::best_next_score_timed(
                 &m.resulting_board,
@@ -643,5 +627,26 @@ mod tests {
         // A seed with at least one I in the window must report a finite gap.
         let gap = max_i_drought(0x9C40, DROUGHT_WINDOW);
         assert!(gap >= 1 && gap <= DROUGHT_WINDOW);
+    }
+
+    #[test]
+    fn placement_evaluation_latency_remains_below_2000_us() {
+        let model = EvaluationMLP::new_seeded(42);
+        let bench = Benchmark::new(30);
+        let report = bench.run(&model, 30, &held_out_seeds()[..2]);
+        let eval_us = report.avg_phases.extract_us + report.avg_phases.forward_us;
+        println!(
+            "Phases: enum={} prior={} feat={} mlp={} look={} => eval_us={}",
+            report.avg_phases.enumerate_us,
+            report.avg_phases.prior_us,
+            report.avg_phases.extract_us,
+            report.avg_phases.forward_us,
+            report.avg_phases.lookahead_us,
+            eval_us
+        );
+        assert!(
+            eval_us < 2000,
+            "average placement evaluation latency ({eval_us} us) must remain below 2000 us"
+        );
     }
 }

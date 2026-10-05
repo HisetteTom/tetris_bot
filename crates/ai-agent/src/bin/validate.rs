@@ -86,7 +86,7 @@ fn main() {
         drought_seeds(seed_count, DROUGHT_WINDOW)
     } else {
         (0..seed_count)
-            .map(|k| 0x9C40u16.wrapping_add(k as u16 * 0x2B99))
+            .map(|k| 0x9C40u16.wrapping_add((k as u16).wrapping_mul(0x2B99)))
             .collect()
     };
 

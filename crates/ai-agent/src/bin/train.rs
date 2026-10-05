@@ -139,7 +139,7 @@ fn main() {
         pop_size,
         start_level: level,
         seeds,
-        // Rollouts are accelerated by HandPrior shortlisting. A 500-piece cap
+        // Rollouts evaluate all legal landings directly with EvaluationMLP. A 500-piece cap
         // trains survival and Tetris rate reliably (validate uses --cap 3000).
         fitness: FitnessConfig {
             max_pieces_cap: 500,

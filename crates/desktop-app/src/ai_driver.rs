@@ -2,7 +2,7 @@
 //! frame-exact controller walks to the chosen landing.
 
 use ai_agent::{
-    CheckpointManager, EvaluationMLP, FeatureExtractor, FitnessEvaluator, HandPrior, PhaseUs,
+    CheckpointManager, EvaluationMLP, FeatureExtractor, FitnessEvaluator, PhaseUs,
 };
 use bitboard_engine::board::BitBoard;
 use bitboard_engine::pieces;
@@ -119,7 +119,7 @@ impl AiDriver {
         self.step
     }
 
-    /// Score every executable placement with HandPrior + EvaluationMLP (2-ply lookahead)
+    /// Score every executable placement directly with EvaluationMLP (2-ply lookahead)
     /// and return the winning physical Placement.
     pub fn choose_placement(&mut self, state: &RamState) -> Option<Placement> {
         let t0 = Instant::now();
@@ -140,7 +140,6 @@ impl AiDriver {
 
         struct Cand {
             placement: Placement,
-            prior: f32,
             stats: bitboard_engine::BoardStats,
         }
 
@@ -156,7 +155,6 @@ impl AiDriver {
                         if let Some(y) = board.landing(&cells, x) {
                             let (resulting_board, lines_cleared) = board.place(&cells, x, y);
                             let stats = resulting_board.stats();
-                            let prior = HandPrior::evaluate_with(&stats, lines_cleared, state.level);
                             candidates.push(Cand {
                                 placement: Placement {
                                     orientation: ori,
@@ -166,7 +164,6 @@ impl AiDriver {
                                     resulting_board,
                                     walk: bitboard_engine::reachability::Walk::default(),
                                 },
-                                prior,
                                 stats,
                             });
                         }
@@ -174,20 +171,16 @@ impl AiDriver {
                 }
             }
         } else {
-            let t_prior = Instant::now();
             candidates = placements
                 .into_iter()
                 .map(|p| {
                     let stats = p.resulting_board.stats();
-                    let prior = HandPrior::evaluate_with(&stats, p.lines_cleared, state.level);
                     Cand {
                         placement: p,
-                        prior,
                         stats,
                     }
                 })
                 .collect();
-            phases.prior_us = t_prior.elapsed().as_micros() as u64;
         }
 
         if candidates.is_empty() {
@@ -196,14 +189,8 @@ impl AiDriver {
 
         self.telemetry.candidates_count = candidates.len();
 
-        candidates.sort_by(|a, b| {
-            b.prior
-                .partial_cmp(&a.prior)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        let mut evaluated: Vec<(usize, f32)> = Vec::with_capacity(10);
-        for (idx, cand) in candidates.iter().enumerate().take(10) {
+        let mut evaluated: Vec<(usize, f32)> = Vec::with_capacity(candidates.len());
+        for (idx, cand) in candidates.iter().enumerate() {
             let t_ex = Instant::now();
             let features = FeatureExtractor::extract_with(
                 &cand.stats,
@@ -217,7 +204,7 @@ impl AiDriver {
             phases.extract_us += t_ex.elapsed().as_micros() as u64;
 
             let t_fw = Instant::now();
-            let score1 = cand.prior + self.model.forward(&features);
+            let score1 = self.model.forward(&features);
             phases.forward_us += t_fw.elapsed().as_micros() as u64;
 
             let score2 = FitnessEvaluator::best_next_score_timed(

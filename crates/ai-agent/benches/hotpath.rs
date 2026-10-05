@@ -58,11 +58,11 @@ fn bench_hotpath(c: &mut Criterion) {
         })
     });
 
-    // Desktop-like decision: kinematic candidates + shortlist + 2-ply (no BFS walk).
+    // Desktop-like decision: kinematic candidates + direct neural 2-ply (no BFS walk).
     c.bench_function("desktop_choose_like", |b| {
         b.iter(|| {
             let mut best = f32::NEG_INFINITY;
-            let mut cands: Vec<(f32, BitBoard, u8)> = Vec::with_capacity(36);
+            let mut cands: Vec<(BitBoard, u8)> = Vec::with_capacity(36);
             for &ori in &[0x02u8, 0x03, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x11, 0x12, 0x13, 0x14, 0x15] {
                 let Some(cells) = bitboard_engine::pieces::cells(ori) else { continue };
                 let min_dx = cells.iter().map(|c| c.0).min().unwrap_or(0);
@@ -70,14 +70,12 @@ fn bench_hotpath(c: &mut Criterion) {
                 for x in (-min_dx)..=(9 - max_dx) {
                     let Some(y) = board.landing(&cells, x) else { continue };
                     let (rb, lines) = board.place(&cells, x, y);
-                    let prior = HandPrior::evaluate(&rb, lines, 19);
-                    cands.push((prior, rb, lines));
+                    cands.push((rb, lines));
                 }
             }
-            cands.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-            for (prior, rb, lines) in cands.iter().take(10) {
+            for (rb, lines) in &cands {
                 let f = FeatureExtractor::extract(rb, &board, *lines, 0x02, Some(0x15), 19);
-                let s1 = prior + model.forward(&f);
+                let s1 = model.forward(&f);
                 let s2 = FitnessEvaluator::best_next_score(rb, 0x15, 19, &model);
                 let total = s1 + 0.5 * s2;
                 if total > best {

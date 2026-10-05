@@ -448,6 +448,7 @@ pub enum Step {
     Left,
     Right,
     Drop,
+    ShiftRotate,
 }
 
 impl Step {
@@ -459,8 +460,33 @@ impl Step {
             Step::Left => "LEFT",
             Step::Right => "RIGHT",
             Step::Drop => "DROP",
+            Step::ShiftRotate => "SHIFT_ROTATE",
         }
     }
+}
+
+impl From<bitboard_engine::reachability::Frame> for Step {
+    fn from(f: bitboard_engine::reachability::Frame) -> Self {
+        if f.down {
+            Step::Drop
+        } else if (f.left || f.right) && (f.a || f.b) {
+            Step::ShiftRotate
+        } else if f.a {
+            Step::Rotate
+        } else if f.b {
+            Step::RotateCcw
+        } else if f.left {
+            Step::Left
+        } else if f.right {
+            Step::Right
+        } else {
+            Step::Idle
+        }
+    }
+}
+
+pub fn frame_to_pad(f: bitboard_engine::reachability::Frame) -> Pad {
+    hold(f.a, f.b, f.down, f.left, f.right)
 }
 
 /// Fires exactly once, on the frame a piece becomes controllable.
@@ -474,6 +500,10 @@ pub struct SpawnLatch {
 }
 
 impl SpawnLatch {
+    pub fn reset(&mut self) {
+        self.last_play_state = 0;
+    }
+
     /// Returns `true` on the frame a new piece becomes active.
     pub fn tick(&mut self, play_state: u8) -> bool {
         let spawned = play_state == PLAY_STATE_ACTIVE && self.last_play_state != PLAY_STATE_ACTIVE;

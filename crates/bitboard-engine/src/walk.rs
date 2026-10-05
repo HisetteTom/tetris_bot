@@ -90,14 +90,33 @@ struct BfsNode {
 
 #[inline]
 fn reconstruct(nodes: &[BfsNode], mut idx: usize, tail: Frame) -> Walk {
-    let mut rev = Vec::with_capacity(16);
-    rev.push(tail);
+    let mut rev_frames = Vec::with_capacity(16);
+    let mut path = Vec::with_capacity(16);
+    rev_frames.push(tail);
+    path.push(idx);
     while nodes[idx].parent != ROOT {
-        rev.push(nodes[idx].frame_in.expect("non-root has frame_in"));
+        rev_frames.push(nodes[idx].frame_in.expect("non-root has frame_in"));
         idx = nodes[idx].parent;
+        path.push(idx);
     }
-    rev.reverse();
-    Walk { frames: rev }
+    rev_frames.reverse();
+    path.reverse();
+
+    let mut expected = Vec::with_capacity(path.len());
+    for s in 0..path.len() {
+        let exp_y = nodes[path[s]].anchor.y;
+        let (exp_ori, exp_x) = if s == 0 {
+            (nodes[path[0]].anchor.orientation, nodes[path[0]].anchor.x)
+        } else {
+            (nodes[path[s - 1]].anchor.orientation, nodes[path[s - 1]].anchor.x)
+        };
+        expected.push((exp_ori, exp_x, exp_y));
+    }
+
+    Walk {
+        frames: rev_frames,
+        expected,
+    }
 }
 
 /// Enumerate every reachable landing with its frame-exact walk.

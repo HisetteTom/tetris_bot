@@ -191,6 +191,7 @@ impl Frame {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Walk {
     pub frames: Vec<Frame>,
+    pub expected: Vec<(u8, i8, i8)>,
 }
 
 impl Walk {

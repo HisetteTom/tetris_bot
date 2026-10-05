@@ -580,6 +580,10 @@ mod tests {
         }
         let mut nes = enter_play_level(&rom, 29);
         let mut ai = ai_driver::AiDriver::new_default();
+        eprintln!(
+            "AI loaded model: {} (gen {})",
+            ai.telemetry.model_name, ai.telemetry.generation
+        );
 
         let mut placed = 0u32;
         for frame in 0..20_000 {
@@ -590,7 +594,8 @@ mod tests {
             if !(4u8..=6).contains(&state.game_mode) {
                 break;
             }
-            for (btn, down) in ai.pad(&state) {
+            let pad = ai.pad(&state);
+            for (btn, down) in pad {
                 nes.input(btn, down);
             }
             nes.emulate_frame();
@@ -605,8 +610,9 @@ mod tests {
                 );
             }
         }
+        assert_eq!(ai.desync_count, 0, "expected 0 desyncs during replay");
         assert!(
-            placed >= 8,
+            placed >= 10,
             "AI placed only {placed} pieces at level 29 before topping out"
         );
     }

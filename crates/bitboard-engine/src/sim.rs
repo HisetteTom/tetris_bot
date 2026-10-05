@@ -44,6 +44,8 @@ pub struct GameStats {
     pub final_board: BitBoard,
     /// Nearly-full rows consumed by 1-3 clears over the whole game.
     pub readiness_spent: u8,
+    /// Non-Tetris clears (1-3 lines) executed when board height is safe (< 12 rows).
+    pub safe_burns: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -62,6 +64,7 @@ pub struct GameSimulator {
     pub doubles: u32,
     pub triples: u32,
     pub readiness_spent: u8,
+    pub safe_burns: u32,
     pub game_over: bool,
 }
 
@@ -86,6 +89,7 @@ impl GameSimulator {
             doubles: 0,
             triples: 0,
             readiness_spent: 0,
+            safe_burns: 0,
             game_over: false,
         }
     }
@@ -274,6 +278,7 @@ impl GameSimulator {
         if self.board.collides(&c, anchor.x, anchor.y) {
             return None;
         }
+        let pre_height = self.board.max_height();
         let (new_board, lines_cleared) = self.board.place(&c, anchor.x, anchor.y);
         let lock = LockResult {
             orientation: anchor.orientation,
@@ -287,11 +292,11 @@ impl GameSimulator {
             .saturating_add(new_board.readiness_spent(&self.board, lines_cleared));
         self.board = new_board;
         self.pieces_placed += 1;
-        self.apply_clears(lines_cleared);
+        self.apply_clears(lines_cleared, pre_height);
         Some(lock)
     }
 
-    fn apply_clears(&mut self, lines_cleared: u8) {
+    fn apply_clears(&mut self, lines_cleared: u8, pre_height: u8) {
         if lines_cleared > 0 {
             self.lines += lines_cleared as u32;
             let clear_idx = (lines_cleared as usize).min(4);
@@ -303,6 +308,12 @@ impl GameSimulator {
                 3 => self.triples += 1,
                 4 => self.tetrises += 1,
                 _ => {}
+            }
+
+            // Safe-height burn penalty: non-Tetris clears when stack height is safe (< 12 rows).
+            // Stack >= 12 rows activates emergency downstacking exemption.
+            if lines_cleared < 4 && pre_height < 12 {
+                self.safe_burns += 1;
             }
 
             // NES level progression: min(start_level * 10 + 10, max(100, start_level * 10 - 50))
@@ -329,13 +340,14 @@ impl GameSimulator {
 
     fn lock(&mut self, orientation: u8, x: i8, y: i8) -> u8 {
         let c = cells(orientation).expect("checked by caller");
+        let pre_height = self.board.max_height();
         let (new_board, lines_cleared) = self.board.place(&c, x, y);
         self.readiness_spent = self
             .readiness_spent
             .saturating_add(new_board.readiness_spent(&self.board, lines_cleared));
         self.board = new_board;
         self.pieces_placed += 1;
-        self.apply_clears(lines_cleared);
+        self.apply_clears(lines_cleared, pre_height);
         lines_cleared
     }
 
@@ -352,6 +364,7 @@ impl GameSimulator {
             holes_at_death: self.board.holes(),
             final_board: self.board,
             readiness_spent: self.readiness_spent,
+            safe_burns: self.safe_burns,
         }
     }
 }
@@ -453,17 +466,43 @@ mod tests {
         for &(start_lvl, expected_threshold) in &[(0, 10), (9, 100), (18, 130), (19, 140), (29, 240)] {
             let mut sim = GameSimulator::new(start_lvl, 0x8988);
             for _ in 0..expected_threshold - 1 {
-                sim.apply_clears(1);
+                sim.apply_clears(1, 0);
                 assert_eq!(sim.level, start_lvl, "level before threshold for start {}", start_lvl);
             }
-            sim.apply_clears(1);
+            sim.apply_clears(1, 0);
             assert_eq!(sim.level, start_lvl + 1, "level at threshold for start {}", start_lvl);
             for _ in 0..9 {
-                sim.apply_clears(1);
+                sim.apply_clears(1, 0);
                 assert_eq!(sim.level, start_lvl + 1, "level before next 10 for start {}", start_lvl);
             }
-            sim.apply_clears(1);
+            sim.apply_clears(1, 0);
             assert_eq!(sim.level, start_lvl + 2, "level after 10 more lines for start {}", start_lvl);
         }
+    }
+
+    #[test]
+    fn safe_height_burns_tracked_and_danger_height_exempt() {
+        let mut sim = GameSimulator::new(19, 0x8988);
+        assert_eq!(sim.safe_burns, 0);
+
+        // Clear 1 line at safe height (height 0 < 12)
+        sim.apply_clears(1, 0);
+        assert_eq!(sim.safe_burns, 1);
+
+        // Clear 4 lines (Tetris) at safe height
+        sim.apply_clears(4, 0);
+        assert_eq!(sim.safe_burns, 1, "Tetris is never counted as a safe burn");
+
+        // Clear 1 line at danger height (height 12 >= 12)
+        sim.apply_clears(1, 12);
+        assert_eq!(sim.safe_burns, 1, "Emergency downstacking at height >= 12 must be exempt");
+
+        // Clear 2 lines at height 15
+        sim.apply_clears(2, 15);
+        assert_eq!(sim.safe_burns, 1, "Emergency downstacking at height 15 must be exempt");
+
+        // Clear 2 lines at safe height 11 (< 12)
+        sim.apply_clears(2, 11);
+        assert_eq!(sim.safe_burns, 2, "Safe height clear (< 12) must be counted as a safe burn");
     }
 }

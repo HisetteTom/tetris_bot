@@ -13,6 +13,7 @@ pub struct FitnessConfig {
     pub line_bonus: f32,
     pub hole_penalty: f32,
     pub bumpiness_penalty: f32,
+    pub safe_burn_penalty: f32,
     pub max_pieces_cap: u32,
 }
 
@@ -23,6 +24,7 @@ impl Default for FitnessConfig {
             line_bonus: 40.0,
             hole_penalty: 150.0,
             bumpiness_penalty: 10.0,
+            safe_burn_penalty: 4000.0,
             max_pieces_cap: 3500,
         }
     }
@@ -175,8 +177,8 @@ impl FitnessEvaluator {
 
     /// Compute composite scalar fitness from game statistics.
     ///
-    /// Tetris-first scoring: raw score + tetris rewards + TRate bonus + quadratic survival floor.
-    /// Dirty line clear bonus is explicitly removed.
+    /// Tetris-first scoring: raw score + tetris rewards + quadratic TRate bonus + proportional survival floor.
+    /// Non-Tetris line clears at safe height (< 12 rows) incur a severe burn penalty.
     pub fn compute_fitness(stats: &GameStats, config: &FitnessConfig) -> f32 {
         let score_part = stats.score as f32;
         let level_mult = (stats.level as f32 + 1.0).min(15.0);
@@ -189,18 +191,16 @@ impl FitnessEvaluator {
 
         let cap = config.max_pieces_cap.max(1) as f32;
         let survival_ratio = (stats.pieces_placed as f32 / cap).min(1.0);
-        let survival_floor = if stats.pieces_placed >= config.max_pieces_cap {
-            150_000.0
-        } else {
-            survival_ratio * survival_ratio * 50_000.0
-        };
+        let survival_floor = survival_ratio * 150_000.0;
 
-        let tetris_rate = (stats.tetrises * 4) as f32 / stats.lines.max(1) as f32;
-        let tetris_rate_bonus = if stats.lines >= 12 && survival_ratio >= 0.5 {
-            (tetris_rate * 4000.0).min(1000.0)
+        let tetris_rate = ((stats.tetrises * 4) as f32 / stats.lines.max(1) as f32).min(1.0);
+        let tetris_rate_reward = if stats.lines >= 12 && survival_ratio >= 0.5 {
+            200_000.0 * tetris_rate * tetris_rate
         } else {
             0.0
         };
+
+        let safe_burn_penalty = config.safe_burn_penalty * stats.safe_burns as f32;
 
         let danger_h = danger_height(stats.level);
         let max_h = stats.final_board.max_height();
@@ -228,12 +228,13 @@ impl FitnessEvaluator {
             0.0
         };
 
-        (score_part + tetris_part + line_part + piece_part + survival_floor + tetris_rate_bonus
+        (score_part + tetris_part + line_part + piece_part + survival_floor + tetris_rate_reward
             - hole_part
             - bump_part
             - height_danger_penalty
             - unspent_well_penalty
             - readiness_waste_penalty
+            - safe_burn_penalty
             - center_spire_penalty)
             .max(1.0)
     }
@@ -333,6 +334,7 @@ mod tests {
             holes_at_death: 2,
             final_board: held_out,
             readiness_spent: 0,
+            safe_burns: 0,
         };
 
         let mut spent = BitBoard::empty();
@@ -351,6 +353,7 @@ mod tests {
             holes_at_death: 0,
             final_board: spent,
             readiness_spent: 0,
+            safe_burns: 0,
         };
 
         let held_fit = FitnessEvaluator::compute_fitness(&held, &config);
@@ -380,6 +383,7 @@ mod tests {
             holes_at_death: 0,
             final_board: board,
             readiness_spent: 0,
+            safe_burns: 0,
         };
         let wasteful = GameStats {
             readiness_spent: 3,
@@ -409,7 +413,57 @@ mod tests {
             holes_at_death: 0,
             final_board: board,
             readiness_spent: 0,
+            safe_burns: 0,
         }
+    }
+
+    #[test]
+    fn clean_tetris_play_strictly_dominates_single_line_survival() {
+        let config = FitnessConfig {
+            max_pieces_cap: 500,
+            ..Default::default()
+        };
+
+        // Single-line clearing survivor: survived 500 pieces, 60 lines all from singles (60 safe burns), TRate 0.0
+        let mut single_clearing_survivor = make_stats(500, 40_000, 0, 60);
+        single_clearing_survivor.safe_burns = 60;
+        single_clearing_survivor.singles = 60;
+
+        // Clean Tetris player: survived 500 pieces, 60 lines all from 15 Tetrises, 0 safe burns, TRate 1.0
+        let mut tetris_player = make_stats(500, 500_000, 15, 60);
+        tetris_player.safe_burns = 0;
+
+        let tetris_fit = FitnessEvaluator::compute_fitness(&tetris_player, &config);
+        let single_fit = FitnessEvaluator::compute_fitness(&single_clearing_survivor, &config);
+
+        assert!(
+            tetris_fit > single_fit,
+            "Clean Tetris play ({tetris_fit}) must strictly dominate single-clearing survival ({single_fit})"
+        );
+        // The difference must be dominant (at least 300,000 points difference due to score + quadratic TRate + burn penalties)
+        assert!(tetris_fit - single_fit > 300_000.0);
+    }
+
+    #[test]
+    fn emergency_downstacking_exempt_from_safe_burn_penalty() {
+        let config = FitnessConfig::default();
+        let mut safe_burn_stats = make_stats(300, 100_000, 5, 25);
+        safe_burn_stats.safe_burns = 5; // 5 burns in safe height
+
+        let mut emergency_burn_stats = make_stats(300, 100_000, 5, 25);
+        emergency_burn_stats.safe_burns = 0; // 5 burns during emergency danger height (exempt)
+
+        let safe_burn_fit = FitnessEvaluator::compute_fitness(&safe_burn_stats, &config);
+        let emergency_burn_fit = FitnessEvaluator::compute_fitness(&emergency_burn_stats, &config);
+
+        assert!(
+            emergency_burn_fit > safe_burn_fit,
+            "Emergency burns without safe-height penalties must have higher fitness"
+        );
+        assert_eq!(
+            emergency_burn_fit - safe_burn_fit,
+            5.0 * config.safe_burn_penalty
+        );
     }
 
     #[test]

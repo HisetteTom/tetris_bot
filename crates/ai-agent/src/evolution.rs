@@ -22,6 +22,8 @@ pub struct TrainerConfig {
     pub master_seed: u64,
     pub rotate_seeds: bool,
     pub dynamic_curriculum: bool,
+    pub benchmark_interval: usize,
+    pub checkpoint_interval: usize,
     pub fitness: FitnessConfig,
 }
 
@@ -38,6 +40,8 @@ impl Default for TrainerConfig {
             master_seed: 0x1337_CAFE_BEEF,
             rotate_seeds: true,
             dynamic_curriculum: true,
+            benchmark_interval: 10,
+            checkpoint_interval: 10,
             fitness: FitnessConfig {
                 max_pieces_cap: 500,
                 ..FitnessConfig::default()
@@ -89,10 +93,28 @@ pub struct Population {
     pub best_fitness: f32,
     pub best_score: u32,
     pub best_lines: u32,
+    pub best_held_out_fitness: f32,
     pub config: TrainerConfig,
 }
 
 impl Population {
+    /// Standardized evaluation of a model against the 10 fixed held-out seeds with a 1,000-piece cap.
+    pub fn evaluate_held_out(
+        model: &EvaluationMLP,
+        start_level: u8,
+    ) -> (f32, bitboard_engine::sim::GameStats) {
+        let config = FitnessConfig {
+            max_pieces_cap: 1000,
+            ..FitnessConfig::default()
+        };
+        FitnessEvaluator::evaluate_multi_seed(
+            model,
+            start_level,
+            &crate::benchmark::HELD_OUT_SEEDS,
+            &config,
+        )
+    }
+
     pub fn new(config: TrainerConfig) -> Self {
         let mut rng = StdRng::seed_from_u64(1337);
         let mut individuals = Vec::with_capacity(config.pop_size);
@@ -108,6 +130,7 @@ impl Population {
             best_fitness: 0.0,
             best_score: 0,
             best_lines: 0,
+            best_held_out_fitness: 0.0,
             config,
         }
     }
@@ -128,13 +151,19 @@ impl Population {
             individuals.push(clone);
         }
 
+        // Re-evaluate baseline on current environment against the 10-seed held-out suite
+        // to establish a clean comparison baseline and prevent carryover record locking (ADR-0013).
+        let (baseline_fitness, baseline_stats) =
+            Self::evaluate_held_out(&payload.best_model, config.start_level);
+
         Self {
             generation: payload.generation,
             individuals,
             best_model: payload.best_model,
-            best_fitness: payload.best_fitness,
-            best_score: payload.best_score,
-            best_lines: payload.best_lines,
+            best_fitness: baseline_fitness,
+            best_score: baseline_stats.score,
+            best_lines: baseline_stats.lines,
+            best_held_out_fitness: baseline_fitness,
             config,
         }
     }
@@ -186,13 +215,6 @@ impl Population {
             }
         }
 
-        let mut is_new_record = false;
-        if top_fit > self.best_fitness {
-            self.best_fitness = top_fit;
-            self.best_model = self.individuals[top_idx].clone();
-            is_new_record = true;
-        }
-
         let elapsed = start_time.elapsed().as_millis();
         let tetris_rate = if top_stats.lines > 0 {
             (top_stats.tetrises * 4) as f32 / top_stats.lines as f32
@@ -216,35 +238,53 @@ impl Population {
         let log_base = log_dir.as_ref();
         let _ = CheckpointManager::append_metric(log_base.join("training_log.jsonl"), &metric);
 
-        if is_new_record {
-            let payload = CheckpointPayload::new(
-                gen,
-                self.best_model.clone(),
-                self.best_fitness,
-                self.best_score,
-                self.best_lines,
-                self.individuals
-                    .iter()
-                    .map(|ind| ind.weights.clone())
-                    .collect(),
-            );
-            let _ =
-                CheckpointManager::save_checkpoint(log_base.join("checkpoints/best.bin"), &payload);
-            let _ = CheckpointManager::write_death_snapshot(
-                log_base.join(format!("traces/gen_{:04}_record.txt", gen)),
-                gen,
-                top_stats,
-            );
+        // Standardized Held-Out Benchmark Checkpointing (best.bin)
+        // Only updates when the candidate elite sets a new record on the standardized,
+        // deterministic held-out benchmark suite (10 fixed held-out seeds, 1,000-piece cap),
+        // completely decoupled from in-training random seed variability (ADR-0013).
+        if gen == 1 || (self.config.benchmark_interval > 0 && gen % self.config.benchmark_interval == 0) {
+            let (held_out_fit, held_out_stats) =
+                Self::evaluate_held_out(&self.individuals[top_idx], start_level);
+            if held_out_fit > self.best_held_out_fitness {
+                self.best_held_out_fitness = held_out_fit;
+                self.best_fitness = held_out_fit;
+                self.best_score = held_out_stats.score;
+                self.best_lines = held_out_stats.lines;
+                self.best_model = self.individuals[top_idx].clone();
+
+                let payload = CheckpointPayload::new(
+                    gen,
+                    self.best_model.clone(),
+                    self.best_fitness,
+                    self.best_score,
+                    self.best_lines,
+                    self.individuals
+                        .iter()
+                        .map(|ind| ind.weights.clone())
+                        .collect(),
+                );
+                let _ = CheckpointManager::save_checkpoint(
+                    log_base.join("checkpoints/best.bin"),
+                    &payload,
+                );
+                let _ = CheckpointManager::write_death_snapshot(
+                    log_base.join(format!("traces/gen_{:04}_record.txt", gen)),
+                    gen,
+                    &held_out_stats,
+                );
+            }
         }
 
-        // Periodic checkpoint
-        if gen.is_multiple_of(10) || is_new_record {
+        // Periodic latest checkpoint (latest.bin)
+        // Periodically (every 10 generations) saves the active generation's top individual
+        // and current population weights, ensuring training state is never lost (ADR-0013).
+        if self.config.checkpoint_interval > 0 && gen % self.config.checkpoint_interval == 0 {
             let payload = CheckpointPayload::new(
                 gen,
-                self.best_model.clone(),
-                self.best_fitness,
-                self.best_score,
-                self.best_lines,
+                self.individuals[top_idx].clone(),
+                top_fit,
+                top_stats.score,
+                top_stats.lines,
                 self.individuals
                     .iter()
                     .map(|ind| ind.weights.clone())
@@ -336,5 +376,82 @@ mod tests {
         assert_eq!(piece_cap_for_generation(60), 800);
         assert_eq!(piece_cap_for_generation(61), 1200);
         assert_eq!(piece_cap_for_generation(100), 1200);
+    }
+
+    #[test]
+    fn resume_recalculates_baseline_fitness_preventing_carryover_lock() {
+        let mut rng = StdRng::seed_from_u64(42);
+        let model = EvaluationMLP::new_random(&mut rng);
+        let artificially_inflated_fitness = 999_999.0;
+        let payload = CheckpointPayload::new(
+            20,
+            model.clone(),
+            artificially_inflated_fitness,
+            500_000,
+            120,
+            vec![model.weights.clone()],
+        );
+
+        let config = TrainerConfig {
+            pop_size: 4,
+            start_level: 29,
+            ..Default::default()
+        };
+
+        let pop = Population::from_checkpoint(payload, config);
+        // Resuming must recalculate baseline against the 10-seed held-out suite
+        assert_ne!(
+            pop.best_fitness, artificially_inflated_fitness,
+            "Resuming must re-evaluate baseline on current environment"
+        );
+        assert_eq!(
+            pop.best_held_out_fitness, pop.best_fitness,
+            "best_held_out_fitness must match recalculated baseline fitness"
+        );
+        assert!(pop.best_fitness.is_finite());
+    }
+
+    #[test]
+    fn checkpoint_lifecycle_saves_latest_and_best_correctly() {
+        let temp_dir = std::env::temp_dir().join(format!("tetris_test_evo_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let _ = std::fs::create_dir_all(&temp_dir);
+
+        let config = TrainerConfig {
+            pop_size: 4,
+            elite_count: 2,
+            seed_count: 2,
+            start_level: 29,
+            checkpoint_interval: 1,
+            benchmark_interval: 1,
+            fitness: FitnessConfig {
+                max_pieces_cap: 10,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut pop = Population::new(config);
+        let metric = pop.step_generation(&temp_dir);
+
+        assert_eq!(metric.gen, 1);
+
+        // Verify latest.bin was written and contains active generation top individual
+        let latest_path = temp_dir.join("checkpoints/latest.bin");
+        assert!(latest_path.exists(), "checkpoints/latest.bin must exist");
+        let latest_payload = CheckpointManager::load_checkpoint(&latest_path)
+            .expect("latest.bin must be valid checkpoint");
+        assert_eq!(latest_payload.generation, 1);
+        assert_eq!(latest_payload.population_weights.len(), 4);
+
+        // Verify best.bin was written on gen 1 benchmark record
+        let best_path = temp_dir.join("checkpoints/best.bin");
+        assert!(best_path.exists(), "checkpoints/best.bin must exist");
+        let best_payload = CheckpointManager::load_checkpoint(&best_path)
+            .expect("best.bin must be valid checkpoint");
+        assert_eq!(best_payload.generation, 1);
+        assert_eq!(best_payload.best_fitness, pop.best_held_out_fitness);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

@@ -30,9 +30,9 @@ fn parse_args() -> (Option<usize>, Option<u64>, usize, usize, u8, bool, Option<P
     let args: Vec<String> = std::env::args().collect();
     let mut generations: Option<usize> = None;
     let mut minutes: Option<u64> = None;
-    let mut pop_size = 128;
+    let mut pop_size = 64;
     let mut seed_count = 8;
-    let mut level = 9;
+    let mut level = 30;
     let mut resume = false;
     let mut resume_from: Option<PathBuf> = None;
     let mut out_dir = PathBuf::from(".");

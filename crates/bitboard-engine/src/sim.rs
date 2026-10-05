@@ -90,6 +90,13 @@ impl GameSimulator {
         }
     }
 
+    /// Authentic NES ROM level advancement threshold:
+    /// `min(start_level * 10 + 10, max(100, start_level * 10 - 50))`
+    pub fn first_level_up_lines(start_level: u8) -> u32 {
+        let sl = start_level as i32;
+        (sl * 10 + 10).min((sl * 10 - 50).max(100)) as u32
+    }
+
     /// Generate all legal, executable moves for the current active piece.
     ///
     /// Each candidate carries a frame-exact controller walk validated against
@@ -298,8 +305,8 @@ impl GameSimulator {
                 _ => {}
             }
 
-            // NES level progression
-            let threshold = ((self.start_level as u32 + 1) * 10).max(10);
+            // NES level progression: min(start_level * 10 + 10, max(100, start_level * 10 - 50))
+            let threshold = Self::first_level_up_lines(self.start_level);
             if self.lines >= threshold {
                 let extra_levels = (self.lines - threshold) / 10 + 1;
                 self.level = (self.start_level as u32 + extra_levels).min(255) as u8;
@@ -429,6 +436,34 @@ mod tests {
                 );
                 prev = *f;
             }
+        }
+    }
+
+    #[test]
+    fn test_nes_level_transition_thresholds() {
+        assert_eq!(GameSimulator::first_level_up_lines(0), 10);
+        assert_eq!(GameSimulator::first_level_up_lines(9), 100);
+        assert_eq!(GameSimulator::first_level_up_lines(18), 130);
+        assert_eq!(GameSimulator::first_level_up_lines(19), 140);
+        assert_eq!(GameSimulator::first_level_up_lines(29), 240);
+    }
+
+    #[test]
+    fn test_nes_level_up_advancement() {
+        for &(start_lvl, expected_threshold) in &[(0, 10), (9, 100), (18, 130), (19, 140), (29, 240)] {
+            let mut sim = GameSimulator::new(start_lvl, 0x8988);
+            for _ in 0..expected_threshold - 1 {
+                sim.apply_clears(1);
+                assert_eq!(sim.level, start_lvl, "level before threshold for start {}", start_lvl);
+            }
+            sim.apply_clears(1);
+            assert_eq!(sim.level, start_lvl + 1, "level at threshold for start {}", start_lvl);
+            for _ in 0..9 {
+                sim.apply_clears(1);
+                assert_eq!(sim.level, start_lvl + 1, "level before next 10 for start {}", start_lvl);
+            }
+            sim.apply_clears(1);
+            assert_eq!(sim.level, start_lvl + 2, "level after 10 more lines for start {}", start_lvl);
         }
     }
 }

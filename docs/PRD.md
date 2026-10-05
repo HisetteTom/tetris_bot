@@ -1,160 +1,87 @@
-# PRD: NES Tetris Simulator, Bitboard Engine & Neuroevolution Lab
+# PRD: Killscreen Maxout Policy (1M+ Score at Level 29/30 with >=50% Tetris Rate)
 
-## 1. Project Overview & Vision
+GitHub Issue: [#1](https://github.com/HisetteTom/tetris_bot/issues/1)
 
-A cycle- and logic-accurate 1989 NES Tetris simulator in Rust, paired with a headless bitboard engine, a Neuroevolution placement policy (Evaluation MLP), and an ultra-lightweight desktop front-end. The reference ground truth for all game mechanics is the repository `TetrisGYM`.
+## Problem Statement
 
-### Core Objectives
+When operating autonomous NES Tetris gameplay at killscreen speeds (Level 29/30), the AI agent struggles to exceed ~500,000 points and rarely reaches the 1,000,000 point maxout mark. The bot prioritizes clearing single lines rather than building 4-line columns for Tetrises, which starves scoring velocity.
 
-1. **Mechanical parity:** Exact replication of NES mechanics (LFSR PRNG, 19 piece orientations, DAS autorepeat, ARE entry delays, drop-speed tables) verified against the ROM.
-2. **Bitboard speed:** $10 \times 20$ grid on `[u16; 20]` rows for single-cycle collision and branchless line clears in a dependency-free headless simulator.
-3. **Executable AI:** Neuroevolution-trained Evaluation MLP scores only placements reachable by a frame-timed Controller Walk at the active level.
-4. **Level-30 competence:** Deterministic held-out and drought-heavy benchmarks with median/worst-case survival, lines, Tetrises, Tetris rate, score, and placement latency.
+This is caused by systemic misalignment across five areas:
+1. Gated Candidate Evaluation: A frozen linear heuristic pre-filters placements to only a 10-candidate shortlist before neural evaluation. Because the heuristic rewards immediate line clears and penalizes stack height, Tetris-building moves are discarded before the neural network can ever consider them.
+2. Fitness Plateau and Weak Tetris Incentives: Training games cap at 500 pieces, rewarding surviving bots with an identical survival floor bonus (150,000). The Tetris-rate reward was capped at a negligible 1,000 points, giving no evolutionary pressure to prefer Tetrises over single burns.
+3. Fixed-Seed Overfitting: Generations train against the identical 8 pseudo-random seeds, overfitting sequence artifacts rather than learning generalized stacking and drought resilience.
+4. Sim-to-Real Desktop Execution Discrepancy: The desktop application discards the planned controller button walks, attempting naive alternating rotation/shift taps and blindly soft-dropping. This makes overhang tucks physically impossible and triggers panic drops on contact, while validation tests only replayed offline simulator traces.
+5. Checkpoint Record Locking: Checkpoints only overwrite when in-training runs beat an all-time record, which locks checkpoint updates when seeds or curriculum settings change.
 
----
+## Solution
 
-## 2. Technical Stack
+A fully aligned killscreen placement policy, evolutionary training curriculum, and execution driver capable of consistently achieving >= 1,000,000 points starting at Level 29/30 with a >= 50% Tetris rate across unseen held-out seeds.
 
-* **Language:** Rust (edition 2021), workspace with three crates.
-* **Emulator front-end:** Macroquad desktop runner (`nescore` PPU blit, RAM reader, HUD).
-* **Headless engine:** `bitboard-engine` — board, PRNG, walk, reachability, simulator.
-* **AI / training:** `ai-agent` — MLP, features, fitness, evolution, checkpoints, `train` / `validate` bins.
-* **Concurrency:** `rayon` for population evaluation; release profile uses fat LTO.
+Key pillars:
+1. Direct Neural Evaluation: Eliminate the heuristic shortlist gate. The neural policy directly scores all legally reachable candidate placements (~20-34 per piece) with 2-ply lookahead ([ADR-0010](adr/0010-direct-neural-evaluation-without-heuristic-gating.md)).
+2. Tetris-Dominant Fitness & Safe-Height Burn Penalties: Reward Tetris rate quadratically up to +200,000 points, penalize non-Tetris clears when stack height is safe (< 12 rows), and dynamically scale evaluation piece caps up to 1,200+ pieces ([ADR-0011](adr/0011-tetris-dominant-fitness-and-rotating-evaluation.md)).
+3. Rotating Seed Batches & Dual Checkpointing: Evaluate rotating random seeds during training generations, and update the benchmark checkpoint only when an individual beats the record on a fixed held-out validation suite ([ADR-0013](adr/0013-standardized-held-out-benchmark-checkpointing.md)).
+4. Exact Walk Replay with RAM Desync Recovery: The desktop driver executes the exact frame-by-frame controller button sequence from the planned walk, verifying live RAM piece coordinates each frame and dynamically replanning if a desync or collision occurs mid-fall ([ADR-0012](adr/0012-exact-walk-replay-with-desync-replanning.md)).
+5. Accurate NES Progression: Align simulator level progression thresholds with authentic NES ROM logic and rectify CLI configuration defaults.
 
----
+## User Stories
 
-## 3. Reference Mapping: `TetrisGYM` Ingestion
+1. As a competitive Tetris researcher, I want the bot to evaluate all legally reachable placements directly with the neural policy, so that high-scoring Tetris preparation moves are never discarded by an upstream heuristic filter.
+2. As an AI engineer, I want the fitness function to quadratically reward Tetris rate up to 200,000 points, so that individuals with high Tetris frequency decisively outcompete single-line clearing bots in elite selection.
+3. As an AI engineer, I want non-Tetris line clears (singles, doubles, triples) to be penalized when board height is below the danger threshold, so that the agent does not prematurely burn lines when building a 4-deep right well is safe.
+4. As an AI engineer, I want non-Tetris line clear penalties to relax automatically when the stack enters danger height, so that the bot can perform emergency downstacking and burn lines to survive high-gravity top-out threats.
+5. As an evolutionary trainer, I want training generations to evaluate rotating pseudo-random seed batches, so that candidate networks develop generalized stacking strategies rather than overfitting a fixed 8-seed sequence.
+6. As an AI engineer, I want the training piece cap to dynamically scale from 500 up to 1,200+ pieces across training phases, so that surviving individuals are pressured to sustain multi-million marathon runs.
+7. As an operator running the desktop application, I want the AI driver to replay the exact frame-by-frame controller walk generated by the placement planner, so that complex overhang tucks and frame-perfect slides execute properly in the live ROM.
+8. As an operator watching the desktop app, I want the AI driver to verify RAM piece coordinates against expected walk coordinates each frame, so that emulation stutter or dropped inputs trigger an instant mid-fall replan rather than causing an erratic top-out.
+9. As an AI researcher, I want latest checkpoints to always record the active generation's best individual, so that ongoing generational progress is never lost if a global fitness record is not broken.
+10. As an AI researcher, I want best checkpoint records to be gated strictly on a standardized held-out validation suite, so that lucky random-seed flukes during training do not permanently lock the checkpoint from future updates.
+11. As a trainer resuming an existing checkpoint, I want the runner to automatically re-evaluate the loaded baseline against the held-out suite, so that record tracking is clean and accurate even after changing simulator parameters.
+12. As a benchmark operator, I want the headless validation tool to output median pieces, lines, Tetrises, Tetris rate, and score across 10 held-out seeds, so that policy performance is quantitatively verifiable against the 1,000,000 point threshold.
+13. As an operator, I want training CLI defaults to accurately match documented help text (defaulting to killscreen level and consistent population settings), so that training runs execute at the expected speed without manual flag overrides.
+14. As an emulator enthusiast, I want the bitboard simulator's level advancement rules to match authentic NES ROM logic across all starting levels, so that headless training dynamics mirror the physical game cartridge.
+15. As a spectator viewing the desktop HUD, I want to see real-time candidate scores, Tetris rate, decision latency, and walk execution state, so that bot reasoning is transparent during live killscreen gameplay.
 
-| Component | Assembly Routine / Label | Source Location | Exact Logic to Port |
-| --- | --- | --- | --- |
-| **PRNG** | `generateNextPseudorandomNumber` | `src/util/core.asm` | 16-bit LFSR with taps at bits 1 and 9; modulo 8 with reroll on 7 or duplicate piece. |
-| **Pieces & Rotations** | `tetriminoTypeFromOrientation`, `orientationTableY`, `orientationTableX`, `spawnTable` | `src/data/mult_orient.asm` | 19 static orientations; asymmetrical rotation centers for I, S, Z; zero wall kicks. |
-| **DAS (Autorepeat)** | `handleAutorepeat`, `autorepeatX` | `src/playstate/active.asm`, `src/ram.asm` | 16-frame initial delay, 6-frame repeat cadence, directional lock, wall-charging. |
-| **Entry Delay (ARE)** | `updatePlayfield`, `playState_spawnNextTetrimino` | `src/playstate/util.asm`, `src/playstate/spawnnext.asm` | $\text{ARE} = 10 + \lfloor (19 - \text{row}) / 4 \rfloor \times 2$ frames. |
-| **Fall Speed** | `lookupDropSpeed`, `framesPerDropTableNTSC` | `src/playstate/active.asm` | Frames-per-drop indexed by level (0–29). |
+## Implementation Decisions
 
-ROM ↔ simulator parity is covered by golden-trace tests (`crates/desktop-app/tests/rng_parity.rs`).
+- Direct Neural Placement Selector: The candidate shortlist gate is removed from the placement selection pipeline. All legal candidate landings are evaluated directly by the neural network with 2-ply lookahead. HandPrior metrics are retained purely as informative features within the 70-element input vector.
+- Fitness Architecture: A composite fitness function incorporating:
+  - Game score component
+  - Quadratic Tetris rate reward: `+ 200,000 * TRate^2`
+  - Safe-height burn penalty: applied to 1, 2, and 3 line clears whenever the maximum board height is below the level's danger threshold
+  - Piece survival floor: graduated floor rewarding long-survival games
+  - Quadratic hole and bumpiness penalties on terminal boards
+- Curriculum & Seed Management:
+  - Generational training seeds are generated freshly per generation from a seeded master generator.
+  - A fixed set of 10 held-out seeds is reserved exclusively for validation benchmarking.
+  - Piece evaluation cap scales progressively (500 -> 800 -> 1,200+).
+- Desktop Execution Engine:
+  - The driver stores the complete button sequence from the planned controller walk.
+  - Each frame during active play, the driver emits the planned button press and verifies RAM position against the walk's expected state.
+  - If a positional mismatch is detected mid-fall, the remaining walk is aborted, and a fresh placement is planned from the piece's current real-time coordinates.
+- Checkpoint Lifecycle:
+  - Dual persistence strategy: `latest.bin` records the current generation state every 10 generations. `best.bin` records models that surpass the all-time benchmark score on the standardized 10-seed held-out test suite.
+  - Resume functionality re-evaluates the loaded weights against the validation suite to establish a consistent comparison baseline.
+- Simulator Logic Alignment:
+  - NES level transition line count formulas are aligned with authentic NES ROM arithmetic (`min(start_level * 10 + 10, max(100, start_level * 10 - 50))`).
+  - Command-line argument parsing defaults are synchronized with help documentation.
 
----
+## Testing Decisions
 
-## 4. System Architecture & Crates
+- Test Seam 1: Headless Benchmark Gate (`cargo run --release -p ai-agent --bin validate -- --checkpoint <path> --level 30 --cap 1000 --seeds 10`).
+  - Verifies that the model achieves >= 1,000,000 points median score and >= 50% median Tetris rate across the 10 fixed held-out evaluation seeds with 0 planned-versus-actual execution mismatches and sub-2ms decision latency.
+- Test Seam 2: Live ROM Integration Test (`cargo test --release -p desktop-app --test rng_parity` / `ai_survives_level_29`).
+  - Bootstraps the NES emulator at Level 29 with the neural driver, verifying exact walk replay, zero desync panic drops, and surviving at least 30 piece placements cleanly.
+- Quality Philosophy: Tests verify observable external contracts (score, Tetris rate, physical execution accuracy, and survival duration), avoiding assertions on private neural weights or internal heuristic sub-calculations.
 
-```
-Tetris_bot/
-├── Cargo.toml                     # workspace members below
-├── CONTEXT.md                     # domain glossary
-├── docs/
-│   ├── PRD.md                     # this file
-│   ├── adr/                       # ADR 0001–0007
-│   ├── agents/                    # issue tracker, triage labels, domain-doc conventions
-│   └── level-30-survival-and-tetris-scoring/
-├── TetrisGYM/                     # reference ROM hack source & built tetris.nes
-└── crates/
-    ├── bitboard-engine/           # pure headless engine (no emulator deps)
-    ├── ai-agent/                  # MLP, evolution, benchmark, train/validate bins
-    └── desktop-app/               # Macroquad runner + bot planner + HUD
-```
+## Out of Scope
 
-### Module Specifications
+- Rewriting the core bitboard engine physics (the bitboard representation is already verified against TetrisGYM).
+- Human-playable input mapping changes or UI redesigns of the Catppuccin HUD.
+- Training models for non-killscreen starting levels (e.g. Level 0 or Level 9 start).
+- Replacing the macroquad desktop runner with an external web or Tauri front-end.
 
-#### 4.1. `crates/bitboard-engine`
+## Further Notes
 
-* **Role:** Deterministic NES bitboard simulation and movement validation.
-* **Board:** `struct BitBoard([u16; 20])`, playable columns in bits `0..=9`.
-* **Modules:**
-  * `board.rs` — collision physics, line clears, metrics (`usable_well_depth`, holes).
-  * `pieces.rs` — orientations, spawn table, type index.
-  * `prng.rs` — `NesRng` LFSR with ROM reroll/duplicate rules.
-  * `walk.rs` — Controller Walk: frame-timed `Left`/`Right`/`A`/`B`/`Down` to a target $(X, \text{orientation})$.
-  * `reachability.rs` — gravity, frames-per-row, danger height, legal-move filtering.
-  * `sim.rs` — headless `GameSimulator` with lock, line clear, top-out causes.
-
-#### 4.2. `crates/ai-agent`
-
-* **Role:** Neuroevolution placement policy and evaluation harness.
-* **Model:** `EvaluationMLP` — `INPUT_DIM=16`, `HIDDEN_1=16`, `OUTPUT_DIM=1` → 289 params (`model.rs`), hand-verified forward pass.
-* **Features / fitness:** hybrid well, danger, Tetris-readiness, lookahead-verified fitness (`features.rs`, `fitness.rs`).
-* **Evolution:** multi-seed population loop with tiered checkpointing (`evolution.rs`, `checkpoint.rs` — versioned payloads, legacy bias-layout conversion with output-equivalence tests).
-* **Bins:**
-  * `train` — headless train / observe / resume; writes `checkpoints/`, `training_log.jsonl`, `traces/` (gitignored).
-  * `validate` — level-30 held-out or `--drought` benchmark; reports median/worst pieces, lines, Tetrises, TRate, score, latency, per-phase breakdown, planned≠actual mismatches, and `--fast-walk` fallbacks.
-
-#### 4.3. `crates/desktop-app`
-
-* **Role:** Interactive emulator front-end, live bot, telemetry HUD.
-* **Features:**
-  * 60 FPS pixel-scaled PPU blit via Macroquad; `nescore` emulation.
-  * RAM state reader (`state.rs`): mode, DAS, board, score/lines.
-  * Bot planner (`bot.rs`): executable placements, fallback when preferred target is unreachable, PAD press synthesis.
-  * AI driver (`ai_driver.rs`): loads `checkpoints/best.bin` (or `latest.bin`) for live Neural AI play.
-  * Catppuccin Macchiato HUD (`hud.rs` / `ai_hud.rs`), toggle via `H`.
-
-### Planned (not built)
-
-* Tauri v2 / Svelte shell (`src-tauri/`, `ui/`).
-* Standalone `nes-core` frame-accurate 6502 port (today the desktop app embeds `nescore`).
-* Separate `solver-bot` beam-search crate (superseded by the Evaluation MLP path; heuristic baselines live in fitness tests).
-
----
-
-## 5. Phased Implementation Plan
-
-### Phase 0: Ground truth & emulation testbed (`desktop-app`)
-
-* [x] Boot `TetrisGYM` ROM in Macroquad harness with 1:1 60 FPS PPU blitting.
-* [x] Real-time RAM state reader (`state.rs`).
-* [x] In-game diagnostic HUD (`hud.rs`), toggle via `H`.
-* [x] Integration tests for RAM extraction and menu/live play.
-
-### Phase 1: Core mechanics (`bitboard-engine`)
-
-* [x] `NesRng` LFSR + piece tables with ROM golden-trace parity.
-* [x] Piece orientations and spawn table.
-* [x] Headless simulator: gravity, lock, line clear, top-out classification.
-* [x] Unit + parity tests (rng_parity, sim, prng).
-
-### Phase 2: Bitboard engine & move generation (`bitboard-engine`)
-
-* [x] `[u16; 20]` collision and branchless clears.
-* [x] Reachability / Controller Walk validator (intermediate rotations, translations, gravity, lock timing).
-* [x] Level-29/30 walk tests (blocked rotation, wall-adjacent, deep well, late replan).
-
-### Phase 3: Policy & search (`ai-agent`)
-
-* [x] Feature extractors (height, holes, bumpiness, well, Tetris readiness, danger).
-* [x] Evaluation MLP with hand-computed inference tests.
-* [x] 2-ply lookahead restricted to executable placements (`fitness.rs`).
-* [x] Controller Walk translator (desktop PAD + bitboard `walk.rs` share semantics).
-* [x] Neuroevolution trainer with multi-seed fitness and checkpoint resume.
-
-### Phase 4: Benchmarking & level-30 hardening
-
-* [x] Deterministic level-19/30 benchmarks with median/worst-case reporting.
-* [x] Held-out and drought-heavy seed suites (`validate --drought`).
-* [x] Planned vs actual placement mismatch telemetry (0 mismatches on final runs).
-* [x] Level-30 ticket plan T01–T07 complete — see [`docs/level-30-survival-and-tetris-scoring/`](level-30-survival-and-tetris-scoring/).
-
-### Phase 5: GUI shell & IPC (`src-tauri` + `ui`) — planned
-
-* [ ] Scaffold Tauri v2 workspace with Canvas/Svelte frontend.
-* [ ] 60 FPS event loop passing board bitmasks and solver telemetry.
-* [ ] Playback controls: step frame, human play, bot play, uncapped benchmark.
-
----
-
-## 6. Acceptance Criteria
-
-1. **Determinism:** Same RNG seed + input stream ⇒ matching board/score across simulator and ROM golden traces.
-2. **Speed:** Headless placement evaluation uses the kinematic fast path (evolution sweeps run at ~33 games/sec, per [ADR-0008](adr/0008-fast-kinematic-rollouts-and-execution-decoupling.md)); the frame-exact execution path (validate/desktop) is ~2–4.3 ms per placement at L19/L30 under the performance profile — see [`docs/perf/PERF.md`](perf/PERF.md). Latency is dominated by the controller-walk BFS, not the network.
-3. **Bot competence:** Level-30 held-out candidate (gen 70) reaches median 600-piece cap, median score ~925k, worst-case reported — see [`T07-results.md`](level-30-survival-and-tetris-scoring/T07-results.md).
-4. **No regressions:** `cargo test --release` fully green.
-
----
-
-## 7. Related Docs
-
-* [Level-30 Survival PRD (T01–T07, complete)](level-30-survival-and-tetris-scoring/PRD.md)
-* [T07 benchmark results](level-30-survival-and-tetris-scoring/T07-results.md)
-* [Performance notes](perf/PERF.md)
-* [ADRs](adr/)
-* [Domain glossary](../CONTEXT.md)
+- Model architecture: 70 input features, 64 hidden units (Layer 1), 32 hidden units (Layer 2), 1 scalar output (6,657 total parameters).
+- Architectural decisions are recorded in ADR-0010 (Direct Neural Evaluation), ADR-0011 (Tetris-Dominant Fitness), ADR-0012 (Exact Walk Replay with Desync Replanning), and ADR-0013 (Standardized Benchmark Checkpointing).

@@ -60,7 +60,7 @@ mod bot;
 mod hud;
 mod state;
 
-use hud::{render_hud, render_speed_badge};
+use hud::{render_hud, render_speed_badge, render_tetris_rate_badge};
 use state::RamState;
 pub use state::ADDR_GAME_MODE;
 
@@ -652,10 +652,11 @@ async fn run_gui(cli: CliArgs) {
             InputSource::Ai => (true, ai.plan(), ai.step().label()),
         };
         render_speed_badge(speed);
+        render_tetris_rate_badge(tetrises, ram_state.lines);
         if hud_visible {
-            hud::render_bot_hud(is_active, active_plan, active_step);
+            hud::render_bot_hud(is_active, active_plan, active_step, x);
         }
-        render_hud(&ram_state, hud_visible, speed);
+        render_hud(&ram_state, hud_visible, speed, x);
 
         let mut telemetry = ai.telemetry.clone();
         telemetry.active_driver = match input_source {
@@ -663,7 +664,7 @@ async fn run_gui(cli: CliArgs) {
             InputSource::Bot => "Heuristic Bot",
             InputSource::Ai => "Neural AI",
         };
-        ai_hud::render_ai_hud(&telemetry, bot.plan(), ai_hud_visible);
+        ai_hud::render_ai_hud(&telemetry, ai_hud_visible, x + w);
 
         next_frame().await;
     }

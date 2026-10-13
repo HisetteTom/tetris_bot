@@ -1,4 +1,3 @@
-use crate::bot::Plan;
 use crate::hud::palette;
 use ai_agent::PhaseUs;
 use macroquad::prelude::*;
@@ -18,15 +17,17 @@ pub struct AiTelemetry {
     pub phases: PhaseUs,
 }
 
-pub fn render_ai_hud(telemetry: &AiTelemetry, bot_plan: Option<Plan>, visible: bool) {
+pub fn render_ai_hud(telemetry: &AiTelemetry, visible: bool, game_right: f32) {
     if !visible {
         render_collapsed_pill();
         return;
     }
 
-    let w = 460.0;
-    let h = 370.0;
-    let margin = 18.0;
+    let margin = 16.0;
+    let gap = 12.0;
+    let max_w = (screen_width() - game_right - gap - margin).max(280.0);
+    let w = 460.0f32.min(max_w);
+    let h = 285.0;
     let x = screen_width() - w - margin;
     let y = screen_height() - h - margin;
 
@@ -36,31 +37,27 @@ pub fn render_ai_hud(telemetry: &AiTelemetry, bot_plan: Option<Plan>, visible: b
     let header_h = 40.0;
     draw_rectangle(x, y, w, header_h, palette::SURFACE0);
     draw_rectangle_lines(x, y, w, header_h, 1.0, palette::SURFACE1);
-    draw_text("NEURAL AI AGENT", x + 16.0, y + 27.0, 22.0, palette::PEACH);
-    draw_text("[N] Hide", x + w - 85.0, y + 26.0, 17.0, palette::SUBTEXT0);
+    draw_text("NEURAL AI AGENT", x + 16.0, y + 27.0, 20.0, palette::PEACH);
+    draw_text("[N] Hide", x + w - 78.0, y + 26.0, 16.0, palette::SUBTEXT0);
 
-    let content_x = x + 18.0;
-    let label_font = 19.0;
-    let body_font = 20.0;
+    let content_x = x + 16.0;
+    let usable_w = w - 32.0;
+    let col2 = content_x + (usable_w * 0.48).min(210.0);
+    let label_font = 18.0;
+    let body_font = 19.0;
 
     let r1_y = y + header_h + 28.0;
     draw_text("Model:", content_x, r1_y, label_font, palette::SUBTEXT0);
     draw_text(
         &telemetry.model_name,
-        content_x + 65.0,
+        content_x + 58.0,
         r1_y,
         body_font,
         palette::TEAL,
     );
 
-    draw_text("|", content_x + 230.0, r1_y, label_font, palette::SURFACE1);
-    draw_text(
-        "Driver:",
-        content_x + 245.0,
-        r1_y,
-        label_font,
-        palette::SUBTEXT0,
-    );
+    draw_text("|", col2 - 16.0, r1_y, label_font, palette::SURFACE1);
+    draw_text("Driver:", col2, r1_y, label_font, palette::SUBTEXT0);
     let driver_color = if telemetry.active_driver == "Neural AI" {
         palette::PEACH
     } else {
@@ -68,13 +65,13 @@ pub fn render_ai_hud(telemetry: &AiTelemetry, bot_plan: Option<Plan>, visible: b
     };
     draw_text(
         telemetry.active_driver,
-        content_x + 310.0,
+        col2 + 60.0,
         r1_y,
         body_font,
         driver_color,
     );
 
-    let r2_y = r1_y + 32.0;
+    let r2_y = r1_y + 30.0;
     draw_text("AI Choice:", content_x, r2_y, label_font, palette::SUBTEXT0);
     let choice_str = if telemetry.candidates_count > 0 {
         format!(
@@ -82,24 +79,19 @@ pub fn render_ai_hud(telemetry: &AiTelemetry, bot_plan: Option<Plan>, visible: b
             telemetry.chosen_x, telemetry.chosen_orientation
         )
     } else {
-        "Waiting for piece...".to_string()
+        "Waiting...".to_string()
     };
     draw_text(
         &choice_str,
-        content_x + 95.0,
+        content_x + 85.0,
         r2_y,
         body_font,
         palette::YELLOW,
     );
 
+    draw_text("|", col2 - 16.0, r2_y, label_font, palette::SURFACE1);
     let score_str = format!("Val: {:+.2}", telemetry.chosen_score);
-    draw_text(
-        &score_str,
-        content_x + 280.0,
-        r2_y,
-        body_font,
-        palette::GREEN,
-    );
+    draw_text(&score_str, col2, r2_y, body_font, palette::GREEN);
 
     let r3_y = r2_y + 30.0;
     draw_text(
@@ -109,9 +101,10 @@ pub fn render_ai_hud(telemetry: &AiTelemetry, bot_plan: Option<Plan>, visible: b
         label_font,
         palette::SUBTEXT0,
     );
+    draw_text("|", col2 - 16.0, r3_y, label_font, palette::SURFACE1);
     draw_text(
         format!("Latency: {} µs", telemetry.latency_us),
-        content_x + 230.0,
+        col2,
         r3_y,
         label_font,
         palette::BLUE,
@@ -121,42 +114,35 @@ pub fn render_ai_hud(telemetry: &AiTelemetry, bot_plan: Option<Plan>, visible: b
     let p = &telemetry.phases;
     draw_text(
         format!(
-            "enum {} · prior {} · feat {}",
-            p.enumerate_us, p.prior_us, p.extract_us
+            "enum {} · feat {} · mlp {} · look {} µs",
+            p.enumerate_us, p.extract_us, p.forward_us, p.lookahead_us
         ),
         content_x,
         r3b_y,
-        16.0,
-        palette::SUBTEXT0,
-    );
-    draw_text(
-        format!("mlp {} · look {} µs", p.forward_us, p.lookahead_us),
-        content_x + 250.0,
-        r3b_y,
-        16.0,
+        15.0,
         palette::SUBTEXT0,
     );
 
-    let div_y = r3b_y + 14.0;
+    let div_y = r3b_y + 12.0;
     draw_line(
         content_x,
         div_y,
-        content_x + w - 36.0,
+        content_x + usable_w,
         div_y,
         1.0,
         palette::SURFACE1,
     );
 
-    let r4_y = div_y + 22.0;
+    let r4_y = div_y + 20.0;
     draw_text(
         "TOP CANDIDATE RANKINGS:",
         content_x,
         r4_y,
-        17.0,
+        16.0,
         palette::PEACH,
     );
 
-    let mut row_y = r4_y + 24.0;
+    let mut row_y = r4_y + 22.0;
     for (rank, (cand_x, cand_ori, cand_score)) in
         telemetry.top_candidates.iter().take(3).enumerate()
     {
@@ -172,64 +158,15 @@ pub fn render_ai_hud(telemetry: &AiTelemetry, bot_plan: Option<Plan>, visible: b
             cand_ori,
             cand_score
         );
-        draw_text(&line, content_x + 8.0, row_y, 18.0, rank_color);
-        row_y += 24.0;
-    }
-
-    let div2_y = row_y + 6.0;
-    draw_line(
-        content_x,
-        div2_y,
-        content_x + w - 36.0,
-        div2_y,
-        1.0,
-        palette::SURFACE1,
-    );
-
-    let comp_y = div2_y + 22.0;
-    draw_text(
-        "VS HEURISTIC BOT:",
-        content_x,
-        comp_y,
-        17.0,
-        palette::SUBTEXT0,
-    );
-
-    if let Some(bp) = bot_plan {
-        let matches = telemetry.candidates_count > 0
-            && telemetry.chosen_x == bp.x
-            && telemetry.chosen_orientation == bp.orientation;
-
-        let (status_text, status_color) = if matches {
-            ("AGREED (Both chose same landing)", palette::GREEN)
-        } else {
-            ("DIVERGED (AI exploring different line)", palette::PEACH)
-        };
-        draw_text(status_text, content_x + 160.0, comp_y, 17.0, status_color);
-
-        let bot_detail = format!("Bot Choice: Col {} Ori {}", bp.x, bp.orientation);
-        draw_text(
-            &bot_detail,
-            content_x + 8.0,
-            comp_y + 24.0,
-            18.0,
-            palette::SUBTEXT0,
-        );
-    } else {
-        draw_text(
-            "Awaiting bot plan...",
-            content_x + 160.0,
-            comp_y,
-            17.0,
-            palette::SUBTEXT0,
-        );
+        draw_text(&line, content_x + 8.0, row_y, 17.0, rank_color);
+        row_y += 22.0;
     }
 }
 
 fn render_collapsed_pill() {
     let w = 150.0;
     let h = 32.0;
-    let margin = 18.0;
+    let margin = 16.0;
     let x = screen_width() - w - margin;
     let y = screen_height() - h - margin;
 

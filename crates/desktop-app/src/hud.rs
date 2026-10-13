@@ -21,15 +21,17 @@ pub mod palette {
 
 const HUD_H: f32 = 370.0;
 
-pub fn render_hud(state: &RamState, visible: bool, speed: u32) {
+pub fn render_hud(state: &RamState, visible: bool, speed: u32, game_x: f32) {
     if !visible {
         render_collapsed_pill(speed);
         return;
     }
 
-    let w = 460.0;
+    let margin = 16.0;
+    let gap = 12.0;
+    let max_w = (game_x - gap - margin).max(280.0);
+    let w = 460.0f32.min(max_w);
     let h = HUD_H;
-    let margin = 18.0;
     let x = margin;
     let y = screen_height() - h - margin;
 
@@ -39,7 +41,7 @@ pub fn render_hud(state: &RamState, visible: bool, speed: u32) {
     let header_h = 40.0;
     draw_rectangle(x, y, w, header_h, palette::SURFACE0);
     draw_rectangle_lines(x, y, w, header_h, 1.0, palette::SURFACE1);
-    draw_text("RAM STATE", x + 16.0, y + 27.0, 22.0, palette::PEACH);
+    draw_text("RAM STATE", x + 16.0, y + 27.0, 20.0, palette::PEACH);
     let speed_color = if speed > 1 {
         palette::PEACH
     } else {
@@ -47,38 +49,34 @@ pub fn render_hud(state: &RamState, visible: bool, speed: u32) {
     };
     draw_text(
         format!("Speed: {speed}x"),
-        x + 160.0,
+        x + 135.0,
         y + 26.0,
-        18.0,
+        16.0,
         speed_color,
     );
-    draw_text("[1-9]", x + 258.0, y + 26.0, 14.0, palette::SURFACE1);
-    draw_text("[H] Hide", x + w - 85.0, y + 26.0, 17.0, palette::SUBTEXT0);
+    draw_text("[H] Hide", x + w - 78.0, y + 26.0, 16.0, palette::SUBTEXT0);
 
-    let content_x = x + 18.0;
-    let body_font = 20.0;
-    let label_font = 19.0;
+    let content_x = x + 16.0;
+    let usable_w = w - 32.0;
+    let col2 = content_x + (usable_w * 0.48).min(210.0);
+    let col3 = content_x + (usable_w * 0.72).min(300.0);
+    let body_font = 19.0;
+    let label_font = 18.0;
 
     let r1_y = y + header_h + 28.0;
     draw_text("Mode:", content_x, r1_y, label_font, palette::SUBTEXT0);
     draw_text(
         format!("{} ({})", state.mode_name(), state.game_mode),
-        content_x + 65.0,
+        content_x + 55.0,
         r1_y,
         body_font,
         palette::TEXT,
     );
-    draw_text("|", content_x + 215.0, r1_y, label_font, palette::SURFACE1);
-    draw_text(
-        "State:",
-        content_x + 235.0,
-        r1_y,
-        label_font,
-        palette::SUBTEXT0,
-    );
+    draw_text("|", col2 - 16.0, r1_y, label_font, palette::SURFACE1);
+    draw_text("State:", col2, r1_y, label_font, palette::SUBTEXT0);
     draw_text(
         format!("{} ({})", state.play_state_name(), state.play_state),
-        content_x + 300.0,
+        col2 + 55.0,
         r1_y,
         body_font,
         palette::TEAL,
@@ -92,16 +90,18 @@ pub fn render_hud(state: &RamState, visible: bool, speed: u32) {
         body_font,
         palette::YELLOW,
     );
+    draw_text("|", col2 - 16.0, r2_y, label_font, palette::SURFACE1);
     draw_text(
         format!("Lv: {:<2}", state.level),
-        content_x + 205.0,
+        col2,
         r2_y,
         body_font,
         palette::PEACH,
     );
+    draw_text("|", col3 - 16.0, r2_y, label_font, palette::SURFACE1);
     draw_text(
         format!("Lines: {}", state.lines),
-        content_x + 305.0,
+        col3,
         r2_y,
         body_font,
         palette::YELLOW,
@@ -115,29 +115,23 @@ pub fn render_hud(state: &RamState, visible: bool, speed: u32) {
             state.current_piece_name(),
             state.current_piece_id
         ),
-        content_x + 65.0,
+        content_x + 55.0,
         r3_y,
         body_font,
         palette::BLUE,
     );
     draw_text(
         format!("@ ({}, {})", state.piece_x, state.piece_y),
-        content_x + 160.0,
+        content_x + 135.0,
         r3_y,
         body_font,
         palette::TEXT,
     );
-    draw_text("|", content_x + 280.0, r3_y, label_font, palette::SURFACE1);
-    draw_text(
-        "Next:",
-        content_x + 300.0,
-        r3_y,
-        label_font,
-        palette::SUBTEXT0,
-    );
+    draw_text("|", col3 - 16.0, r3_y, label_font, palette::SURFACE1);
+    draw_text("Next:", col3, r3_y, label_font, palette::SUBTEXT0);
     draw_text(
         state.next_piece_name(),
-        content_x + 365.0,
+        col3 + 48.0,
         r3_y,
         22.0,
         palette::PEACH,
@@ -145,16 +139,16 @@ pub fn render_hud(state: &RamState, visible: bool, speed: u32) {
 
     let r4_y = r3_y + 30.0;
     draw_text(
-        format!("DAS: {:>2}/16", state.das_x),
+        format!("DAS: {:>2}", state.das_x),
         content_x,
         r4_y,
         body_font,
         palette::TEXT,
     );
 
-    let das_bar_x = content_x + 120.0;
+    let das_bar_x = content_x + 85.0;
     let das_bar_y = r4_y - 15.0;
-    let das_bar_w = 120.0;
+    let das_bar_w = (col3 - das_bar_x - 30.0).clamp(50.0, 110.0);
     let das_bar_h = 16.0;
     draw_rectangle(
         das_bar_x,
@@ -187,10 +181,10 @@ pub fn render_hud(state: &RamState, visible: bool, speed: u32) {
         );
     }
 
-    draw_text("|", content_x + 255.0, r4_y, label_font, palette::SURFACE1);
+    draw_text("|", col3 - 16.0, r4_y, label_font, palette::SURFACE1);
     draw_text(
         format!("Drop: {}/{}", state.fall_timer, state.drop_speed),
-        content_x + 275.0,
+        col3,
         r4_y,
         body_font,
         palette::SUBTEXT0,
@@ -200,19 +194,13 @@ pub fn render_hud(state: &RamState, visible: bool, speed: u32) {
     draw_text("Height:", content_x, r5_y, label_font, palette::SUBTEXT0);
     draw_text(
         format!("{}", state.max_height),
-        content_x + 75.0,
+        content_x + 65.0,
         r5_y,
         body_font,
         palette::GREEN,
     );
 
-    draw_text(
-        "Holes:",
-        content_x + 130.0,
-        r5_y,
-        label_font,
-        palette::SUBTEXT0,
-    );
+    draw_text("Holes:", col2 - 20.0, r5_y, label_font, palette::SUBTEXT0);
     let hole_color = if state.holes > 0 {
         palette::RED
     } else {
@@ -220,22 +208,16 @@ pub fn render_hud(state: &RamState, visible: bool, speed: u32) {
     };
     draw_text(
         format!("{}", state.holes),
-        content_x + 195.0,
+        col2 + 35.0,
         r5_y,
         body_font,
         hole_color,
     );
 
+    draw_text("Blocks:", col3, r5_y, label_font, palette::SUBTEXT0);
     draw_text(
-        "Blocks:",
-        content_x + 255.0,
-        r5_y,
-        label_font,
-        palette::SUBTEXT0,
-    );
-    draw_text(
-        format!("{}", state.occupied_count),
-        content_x + 335.0,
+        format!("{}/200", state.occupied_count),
+        col3 + 60.0,
         r5_y,
         body_font,
         palette::TEXT,
@@ -331,10 +313,12 @@ fn draw_piece_view(x: f32, y: f32, cell: f32, id: u8) {
     }
 }
 
-pub fn render_bot_hud(active: bool, plan: Option<Plan>, step: &str) {
-    let w = 460.0;
+pub fn render_bot_hud(active: bool, plan: Option<Plan>, step: &str, game_x: f32) {
+    let margin = 16.0;
+    let gap = 12.0;
+    let max_w = (game_x - gap - margin).max(280.0);
+    let w = 460.0f32.min(max_w);
     let h = 150.0;
-    let margin = 18.0;
     let x = margin;
     let y = screen_height() - HUD_H - margin - h - 10.0;
 
@@ -344,36 +328,32 @@ pub fn render_bot_hud(active: bool, plan: Option<Plan>, step: &str) {
     let header_h = 40.0;
     draw_rectangle(x, y, w, header_h, palette::SURFACE0);
     draw_rectangle_lines(x, y, w, header_h, 1.0, palette::SURFACE1);
-    draw_text("BOT", x + 16.0, y + 27.0, 22.0, palette::PEACH);
-    draw_text("[B]", x + w - 158.0, y + 26.0, 17.0, palette::SUBTEXT0);
+    draw_text("BOT", x + 16.0, y + 27.0, 20.0, palette::PEACH);
+    draw_text("[B]", x + w - 145.0, y + 26.0, 16.0, palette::SUBTEXT0);
     let (mode, mode_color) = if active {
         ("ACTIVE", palette::GREEN)
     } else {
         ("STANDBY", palette::SUBTEXT0)
     };
-    draw_text(mode, x + w - 110.0, y + 26.0, 17.0, mode_color);
+    draw_text(mode, x + w - 100.0, y + 26.0, 16.0, mode_color);
 
-    let content_x = x + 18.0;
-    let body_font = 20.0;
-    let label_font = 19.0;
+    let content_x = x + 16.0;
+    let usable_w = w - 32.0;
+    let col2 = content_x + (usable_w * 0.45).min(195.0);
+    let body_font = 19.0;
+    let label_font = 18.0;
 
     let r1 = y + header_h + 26.0;
     draw_text("Step:", content_x, r1, label_font, palette::SUBTEXT0);
-    draw_text(step, content_x + 62.0, r1, body_font, palette::TEAL);
+    draw_text(step, content_x + 55.0, r1, body_font, palette::TEAL);
 
     match plan {
         Some(p) => {
-            draw_text("|", content_x + 190.0, r1, label_font, palette::SURFACE1);
-            draw_text(
-                "Target:",
-                content_x + 215.0,
-                r1,
-                label_font,
-                palette::SUBTEXT0,
-            );
+            draw_text("|", col2 - 16.0, r1, label_font, palette::SURFACE1);
+            draw_text("Target:", col2, r1, label_font, palette::SUBTEXT0);
             draw_text(
                 format!("{} #{} @ x={}", p.piece, p.orientation, p.x),
-                content_x + 288.0,
+                col2 + 65.0,
                 r1,
                 body_font,
                 palette::BLUE,
@@ -383,19 +363,13 @@ pub fn render_bot_hud(active: bool, plan: Option<Plan>, step: &str) {
             draw_text("Score:", content_x, r2, label_font, palette::SUBTEXT0);
             draw_text(
                 format!("{:.2}", p.score),
-                content_x + 72.0,
+                content_x + 65.0,
                 r2,
                 body_font,
                 palette::YELLOW,
             );
-            draw_text("|", content_x + 190.0, r2, label_font, palette::SURFACE1);
-            draw_text(
-                "Clears:",
-                content_x + 215.0,
-                r2,
-                label_font,
-                palette::SUBTEXT0,
-            );
+            draw_text("|", col2 - 16.0, r2, label_font, palette::SURFACE1);
+            draw_text("Clears:", col2, r2, label_font, palette::SUBTEXT0);
             let clears_color = if p.lines > 0 {
                 palette::GREEN
             } else {
@@ -403,7 +377,7 @@ pub fn render_bot_hud(active: bool, plan: Option<Plan>, step: &str) {
             };
             draw_text(
                 format!("{}", p.lines),
-                content_x + 288.0,
+                col2 + 65.0,
                 r2,
                 body_font,
                 clears_color,
@@ -412,13 +386,53 @@ pub fn render_bot_hud(active: bool, plan: Option<Plan>, step: &str) {
         None => {
             draw_text(
                 "|  no plan yet",
-                content_x + 190.0,
+                col2 - 16.0,
                 r1,
                 body_font,
                 palette::SUBTEXT0,
             );
         }
     }
+}
+
+pub fn render_tetris_rate_badge(tetrises: u32, lines: u16) {
+    let margin = 16.0;
+    let pill_w = 185.0;
+    let pill_h = 34.0;
+    let x = screen_width() - pill_w - margin;
+    let y = margin;
+
+    let trat = if lines > 0 {
+        (tetrises as f32 * 4.0) / (lines as f32) * 100.0
+    } else {
+        0.0
+    };
+
+    let rate_color = if trat >= 50.0 {
+        palette::GREEN
+    } else if trat > 0.0 {
+        palette::YELLOW
+    } else {
+        palette::SUBTEXT0
+    };
+
+    draw_rectangle(x, y, pill_w, pill_h, palette::BASE);
+    draw_rectangle_lines(x, y, pill_w, pill_h, 1.5, palette::PEACH);
+    draw_text("TRATE:", x + 14.0, y + 23.0, 16.0, palette::PEACH);
+    draw_text(
+        format!("{:.1}%", trat),
+        x + 74.0,
+        y + 23.0,
+        17.0,
+        rate_color,
+    );
+    draw_text(
+        format!("({tetrises}T)"),
+        x + 138.0,
+        y + 23.0,
+        14.0,
+        palette::SUBTEXT0,
+    );
 }
 
 fn render_collapsed_pill(speed: u32) {

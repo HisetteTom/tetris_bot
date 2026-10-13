@@ -1,11 +1,3 @@
-//! Reachability constraints and drop cadence tables matching NES Tetris.
-//!
-//! The timing model mirrors `drop_tetrimino_actual` in TetrisGYM's
-//! `playstate/active.asm`: gravity drops one row when `fallTimer >= dropSpeed`,
-//! reseting the timer to zero on the drop frame. Input processing runs
-//! shift -> rotate -> drop within a frame, each firing on its own
-//! newly-pressed edge, so a press frame can shift and rotate at once.
-
 use crate::board::BitBoard;
 use crate::pieces;
 
@@ -26,7 +18,6 @@ impl Default for Reach {
     }
 }
 
-/// NES NTSC frames per gravity drop, from `framesPerDropTableNTSC`.
 #[inline]
 pub fn frames_per_row(level: u8) -> u8 {
     match level {
@@ -40,7 +31,6 @@ pub fn frames_per_row(level: u8) -> u8 {
     }
 }
 
-/// Danger height threshold where survival clearing overrides Tetris building.
 #[inline]
 pub fn danger_height(level: u8) -> u8 {
     match frames_per_row(level) {
@@ -50,8 +40,6 @@ pub fn danger_height(level: u8) -> u8 {
     }
 }
 
-/// Count of button taps to rotate from `cur` to `target` orientation.
-/// Returns `(tap_count, button_is_b)`.
 pub fn rot_taps(cur: u8, target: u8) -> (u8, bool) {
     if cur == target {
         return (0, false);
@@ -62,13 +50,12 @@ pub fn rot_taps(cur: u8, target: u8) -> (u8, bool) {
     let j = group.iter().position(|&o| o == target).unwrap_or(0) as u8;
     let d = (j + n - i) % n;
     if d == n - 1 {
-        (1, true) // single CCW tap (B button)
+        (1, true)
     } else {
-        (d, false) // CW taps (A button)
+        (d, false)
     }
 }
 
-/// Orientation reached after `step` button pulses from `cur` towards `target`.
 pub fn intermediate_orientation(cur: u8, target: u8, step: u8) -> u8 {
     if cur == target || step == 0 {
         return cur;
@@ -82,17 +69,13 @@ pub fn intermediate_orientation(cur: u8, target: u8, step: u8) -> u8 {
     let j = group.iter().position(|&o| o == target).unwrap_or(0) as u8;
     let d = (j + n - i) % n;
     if d == n - 1 {
-        // Single CCW tap (B button)
         target
     } else {
-        // CW taps (A button)
         let advance = step.min(d);
         group[((i + advance) % n) as usize]
     }
 }
 
-/// Frames of input to walk from `reach` to `(orientation, x)`.
-/// Each 2-frame press/release cycle fires one rotation and one shift simultaneously.
 #[inline]
 pub fn walk_cost(reach: &Reach, orientation: u8, x: i8) -> u8 {
     let (rot, _) = rot_taps(reach.orientation, orientation);
@@ -100,13 +83,11 @@ pub fn walk_cost(reach: &Reach, orientation: u8, x: i8) -> u8 {
     rot.max(cols) * 2
 }
 
-/// Frames before anchor reaches `landing_y` at current level's drop speed.
 #[inline]
 pub fn frames_left(level: u8, piece_y: i8, landing_y: i8) -> i32 {
     ((landing_y - piece_y) as i32 * frames_per_row(level) as i32).max(0)
 }
 
-/// True if a piece can reach `(orientation, x, landing_y)` before locking.
 #[inline]
 pub fn is_reachable(level: u8, reach: &Reach, orientation: u8, x: i8, landing_y: i8) -> bool {
     let cost = walk_cost(reach, orientation, x);
@@ -114,8 +95,6 @@ pub fn is_reachable(level: u8, reach: &Reach, orientation: u8, x: i8, landing_y:
     cost == 0 || (cost as i32 + 2) <= avail
 }
 
-/// Check if the piece's lateral path from `reach` to `(target_ori, target_x)`
-/// is physically clear of collision with intermediate stack columns on `board`.
 #[inline]
 pub fn is_trajectory_clear(
     level: u8,
@@ -149,10 +128,6 @@ pub fn is_trajectory_clear(
     true
 }
 
-/// Controller inputs held for one emulated frame.
-///
-/// The ROM acts on the *newly-pressed* edge of each button: a press frame must
-/// be followed by a release frame for that button to fire again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Frame {
     pub left: bool,
@@ -186,8 +161,6 @@ impl Frame {
     }
 }
 
-/// The controller walk for one placement: one [`Frame`] per emulated frame,
-/// starting the frame after spawn, through the frame before lock.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Walk {
     pub frames: Vec<Frame>,
@@ -207,13 +180,11 @@ impl Walk {
         self.frames.len() as u32
     }
 
-    /// Total button-frames held, for diagnostics.
     pub fn press_frames(&self) -> u32 {
         self.frames.iter().filter(|f| !f.is_idle()).count() as u32
     }
 }
 
-/// Inputs to [`step_piece`] for one emulated frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Inputs {
     pub left: bool,
@@ -223,12 +194,10 @@ pub struct Inputs {
     pub down: bool,
 }
 
-/// Result of stepping one frame of piece physics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepOutcome {
-    /// The piece is still falling: `(orientation, x, y, das, fall_timer)`.
     Falling(u8, i8, i8, u8, u8),
-    /// The piece could not move down and locks this frame.
+
     Locked(u8, i8, i8),
     Invalid,
 }
@@ -468,24 +437,21 @@ mod step_tests {
     #[test]
     fn tall_center_spire_blocks_trajectory_at_level_29() {
         let mut board = BitBoard::empty();
-        // Place a tall spire at column 4 from row 2 down to row 19 (height 18)
+
         for row in 2..20 {
             board.0[row] = 1 << 4;
         }
 
         let reach = Reach {
-            orientation: 0x02, // T piece at spawn (5, 0)
+            orientation: 0x02,
             x: 5,
             y: 0,
         };
 
-        // Trying to reach column 1:
-        // Col 1 landing is at row 19 (depth available = 19 frames).
         assert!(is_reachable(29, &reach, 0x02, 1, 19));
-        // But trajectory is blocked by the spire at column 4!
+
         assert!(!is_trajectory_clear(29, &board, &reach, 0x02, 1));
 
-        // Column 7 (moving right) is unobstructed
         assert!(is_trajectory_clear(29, &board, &reach, 0x02, 7));
     }
 

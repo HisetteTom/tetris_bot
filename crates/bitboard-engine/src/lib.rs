@@ -1,5 +1,3 @@
-//! High-performance NES Tetris bitboard engine and deterministic simulator.
-
 pub mod board;
 pub mod pieces;
 pub mod prng;

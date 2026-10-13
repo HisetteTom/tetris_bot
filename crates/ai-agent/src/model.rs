@@ -1,11 +1,5 @@
-//! Feedforward Evaluation MLP (Residual Hybrid Architecture v2) for board scoring.
-
 use rand::Rng;
 use serde::{Deserialize, Serialize};
-
-use crate::features::FeatureExtractor;
-use crate::hand_prior::HandPrior;
-use bitboard_engine::board::BitBoard;
 
 pub const INPUT_DIM: usize = 70;
 pub const HIDDEN_1: usize = 64;
@@ -31,22 +25,18 @@ pub struct EvaluationMLP {
 
 impl EvaluationMLP {
     pub fn new_random<R: Rng>(rng: &mut R) -> Self {
-        // He/Xavier initialization
         let std1 = (2.0 / INPUT_DIM as f32).sqrt();
         let std2 = (2.0 / HIDDEN_1 as f32).sqrt();
-        let std3 = (2.0 / HIDDEN_2 as f32).sqrt() * 0.1; // Small output scale so residual starts near 0
+        let std3 = (2.0 / HIDDEN_2 as f32).sqrt() * 0.1;
 
         let mut weights = Vec::with_capacity(TOTAL_PARAMS);
 
-        // Layer 1: weights (70 * 64) + biases (64)
         weights.extend((0..L1_WEIGHTS).map(|_| rng.gen_range(-std1..std1)));
         weights.resize(L1_END, 0.0);
 
-        // Layer 2: weights (64 * 32) + biases (32)
         weights.extend((0..L2_WEIGHTS).map(|_| rng.gen_range(-std2..std2)));
         weights.resize(L2_END, 0.0);
 
-        // Layer 3: weights (32 * 1) + bias (1)
         weights.extend((0..L3_WEIGHTS).map(|_| rng.gen_range(-std3..std3)));
         weights.resize(TOTAL_PARAMS, 0.0);
 
@@ -59,77 +49,109 @@ impl EvaluationMLP {
         Self::new_random(&mut rng)
     }
 
+    pub fn new_baseline() -> Self {
+        let mut weights = vec![0.0f32; TOTAL_PARAMS];
+
+        let mapping: [(usize, f32); 32] = [
+            (40, -80.0),
+            (41, -40.0),
+            (42, -120.0),
+            (43, -1000.0),
+            (48, 30.0),
+            (49, 20.0),
+            (50, -150.0),
+            (51, 250.0),
+            (53, 30.0),
+            (69, 80.0),
+            (44, -30.0),
+            (45, -40.0),
+            (47, -300.0),
+            (52, -40.0),
+            (0, -15.0),
+            (1, -15.0),
+            (2, -15.0),
+            (3, -35.0),
+            (4, -40.0),
+            (5, -35.0),
+            (6, -15.0),
+            (7, -15.0),
+            (8, -15.0),
+            (9, -20.0),
+            (10, -50.0),
+            (11, -50.0),
+            (12, -50.0),
+            (13, -50.0),
+            (14, -50.0),
+            (15, -50.0),
+            (16, -50.0),
+            (17, -50.0),
+        ];
+
+        for (k, &(feat_idx, coeff)) in mapping.iter().enumerate() {
+            weights[(2 * k) * INPUT_DIM + feat_idx] = 1.0;
+            weights[(2 * k + 1) * INPUT_DIM + feat_idx] = -1.0;
+
+            weights[L1_END + k * HIDDEN_1 + (2 * k)] = 1.0;
+
+            weights[L2_END + k] = coeff;
+        }
+
+        Self { weights }
+    }
+
     pub fn from_weights(weights: Vec<f32>) -> Self {
         assert_eq!(weights.len(), TOTAL_PARAMS);
         assert!(weights.iter().all(|weight| weight.is_finite()));
         Self { weights }
     }
 
+    #[inline(always)]
+    fn dot_f32<const N: usize>(a: &[f32; N], b: &[f32]) -> f32 {
+        debug_assert!(b.len() >= N);
+        let mut acc = [0.0f32; 8];
+        let chunks = N / 8;
+        for c in 0..chunks {
+            let base = c * 8;
+            for k in 0..8 {
+                acc[k] += a[base + k] * b[base + k];
+            }
+        }
+        let rem_base = chunks * 8;
+        for k in 0..(N % 8) {
+            acc[k] += a[rem_base + k] * b[rem_base + k];
+        }
+        ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]))
+    }
+
     #[inline]
     pub fn forward(&self, x: &[f32; INPUT_DIM]) -> f32 {
         let w = &self.weights;
 
-        // Layer 1: INPUT_DIM (70) -> HIDDEN_1 (64), row-major weight blocks.
         let mut h1 = [0.0f32; HIDDEN_1];
         for (i, activation) in h1.iter_mut().enumerate() {
             let row = &w[i * INPUT_DIM..(i + 1) * INPUT_DIM];
-            // Unrolled-friendly: LLVM auto-vectorizes this zip-mul-add.
-            let sum: f32 = x.iter().zip(row.iter()).map(|(a, b)| a * b).sum();
-            *activation = {
-                let s = sum + w[L1_WEIGHTS + i];
-                if s > 0.0 {
-                    s
-                } else {
-                    0.01 * s
-                }
-            };
+            let sum = Self::dot_f32(x, row);
+            let s = sum + w[L1_WEIGHTS + i];
+            *activation = if s > 0.0 { s } else { 0.01 * s };
         }
 
-        // Layer 2: HIDDEN_1 (64) -> HIDDEN_2 (32)
         let mut h2 = [0.0f32; HIDDEN_2];
         let l2_base = L1_END;
         for (i, activation) in h2.iter_mut().enumerate() {
             let row = &w[l2_base + i * HIDDEN_1..l2_base + (i + 1) * HIDDEN_1];
-            let sum: f32 = h1.iter().zip(row.iter()).map(|(a, b)| a * b).sum();
-            *activation = {
-                let s = sum + w[l2_base + L2_WEIGHTS + i];
-                if s > 0.0 {
-                    s
-                } else {
-                    0.01 * s
-                }
-            };
+            let sum = Self::dot_f32(&h1, row);
+            let s = sum + w[l2_base + L2_WEIGHTS + i];
+            *activation = if s > 0.0 { s } else { 0.01 * s };
         }
 
-        // Layer 3: HIDDEN_2 (32) -> 1
         let l3 = &w[L2_END..L2_END + HIDDEN_2];
-        let mut out: f32 = h2.iter().zip(l3.iter()).map(|(a, b)| a * b).sum();
-        out += w[L2_END + L3_WEIGHTS];
+        let out = Self::dot_f32(&h2, l3) + w[L2_END + L3_WEIGHTS];
         out
     }
 
-    /// Residual score combining frozen HandPrior heuristic and learned MLP residual.
-    #[inline]
-    pub fn evaluate_residual(
-        &self,
-        board: &BitBoard,
-        pre: &BitBoard,
-        lines_cleared: u8,
-        current_piece: u8,
-        next_piece: Option<u8>,
-        level: u8,
-    ) -> f32 {
-        let prior = HandPrior::evaluate(board, lines_cleared, level);
-        let features =
-            FeatureExtractor::extract(board, pre, lines_cleared, current_piece, next_piece, level);
-        prior + self.forward(&features)
-    }
-
-    /// Mutate individual weights with Gaussian perturbation and occasional exploratory Cauchy jumps.
     pub fn mutate<R: Rng>(&mut self, rng: &mut R, mutation_rate: f32, sigma: f32) {
         for w in self.weights.iter_mut() {
             if rng.gen::<f32>() < mutation_rate {
-                // 90% Gaussian perturbation, 10% heavy-tailed Cauchy jump
                 let delta = if rng.gen::<f32>() < 0.90 {
                     let u1: f32 = rng.gen::<f32>().max(1e-7);
                     let u2: f32 = rng.gen();
@@ -145,7 +167,6 @@ impl EvaluationMLP {
         }
     }
 
-    /// Arithmetic blend recombination (BLX-alpha) between two high-fitness parents.
     pub fn crossover<R: Rng>(parent1: &Self, parent2: &Self, rng: &mut R) -> Self {
         let mut child_weights = Vec::with_capacity(TOTAL_PARAMS);
         let alpha = rng.gen_range(-0.1f32..1.1f32);
@@ -171,15 +192,6 @@ mod tests {
         let model = EvaluationMLP::new_random(&mut rng);
         let input = [0.5f32; INPUT_DIM];
         let score = model.forward(&input);
-        assert!(score.is_finite());
-    }
-
-    #[test]
-    fn residual_evaluation_combines_hand_prior_and_mlp() {
-        let mut rng = StdRng::seed_from_u64(42);
-        let model = EvaluationMLP::new_random(&mut rng);
-        let board = BitBoard::empty();
-        let score = model.evaluate_residual(&board, &board, 0, 0x02, Some(0x07), 9);
         assert!(score.is_finite());
     }
 

@@ -1,5 +1,3 @@
-//! 1:1 reproduction of the NES Tetris 16-bit LFSR PRNG and piece picker (`src/util/core.asm`).
-
 use crate::pieces::SPAWN_TABLE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,7 +16,6 @@ impl NesRng {
         }
     }
 
-    /// Step the 16-bit LFSR once: taps at bit 9 and bit 1.
     #[inline]
     pub fn step_lfsr(&mut self) -> u16 {
         let new_bit = ((self.seed >> 9) ^ (self.seed >> 1)) & 1;
@@ -26,7 +23,6 @@ impl NesRng {
         self.seed
     }
 
-    /// Advance the PRNG 5 times (matching `generateNextPseudorandomNumber5x`).
     #[inline]
     pub fn step_5x(&mut self) {
         for _ in 0..5 {
@@ -34,7 +30,6 @@ impl NesRng {
         }
     }
 
-    /// Pick the next tetromino spawn ID using the exact NES logic (`pickRandomTetrimino`).
     pub fn next_tetromino(&mut self) -> u8 {
         self.spawn_count = self.spawn_count.wrapping_add(1);
         let mut index = (self.seed.to_be_bytes()[0].wrapping_add(self.spawn_count)) & 0x07;
@@ -46,6 +41,13 @@ impl NesRng {
         let new_spawn = SPAWN_TABLE[index as usize];
         self.spawn_id = new_spawn;
         new_spawn
+    }
+
+    pub fn next_tetromino_seeded(&mut self) -> u8 {
+        for _ in 0..19 {
+            self.step_lfsr();
+        }
+        self.next_tetromino()
     }
 }
 

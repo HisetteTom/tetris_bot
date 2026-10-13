@@ -1,5 +1,3 @@
-//! Checkpointing, generation telemetry logging, and death snapshots.
-
 use bincode::Options;
 use bitboard_engine::sim::GameStats;
 use serde::{Deserialize, Serialize};
@@ -231,7 +229,7 @@ mod tests {
 
         let temp_dir = std::env::temp_dir().join("tetris_test_bad_version_v2.bin");
         let mut bytes = CHECKPOINT_MAGIC.to_vec();
-        bytes.extend_from_slice(&1u32.to_le_bytes()); // Version 1
+        bytes.extend_from_slice(&1u32.to_le_bytes());
         bytes.extend_from_slice(&bincode::serialize(&payload).expect("serialize succeeds"));
         fs::write(&temp_dir, &bytes).expect("fixture write succeeds");
 

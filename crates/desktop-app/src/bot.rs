@@ -1,32 +1,8 @@
-//! A Tetris bot tuned for NES scoring: keep a clean well, clear Tetrises.
-//!
-//! For every legal landing of the current piece (each orientation × column) it
-//! simulates the drop on a copy of the board, scores the result with El-Tetris
-//! board weights plus NES point values for clears, and keeps the best, plus
-//! the best drop of the next queued piece. A Tetris is worth 30 singles per
-//! line, so while the stack is low the bot refuses 1-3 line clears that spend
-//! the well it is saving. Once the stack reaches a level-dependent danger
-//! height it clears whatever it can to survive.
-//!
-//! The controller walks the piece there with simultaneous button taps: on this
-//! ROM a rotation and a shift both fire on their own newly-pressed edges in
-//! the same frame, and a target one CCW step away is a single B press instead
-//! of three A presses (DAS autorepeats every 6 frames, so tapping at one
-//! column per 2 frames is strictly faster than holding). Plans are
-//! reachable-only — the walk must finish before gravity grounds the piece at
-//! the level's fall speed — and are replanned mid-fall when that stops
-//! holding, or when rotation is blocked (NES has no wall kicks).
-//!
-//! Scope: one queued piece of lookahead. Deeper piece prediction would need
-//! frame-exact lock/clear simulation, because the ROM's RNG advances every
-//! NMI frame.
-
 use nescore::Button;
 
-use crate::pieces;
 use crate::state::{piece_id_to_name, RamState};
+use bitboard_engine::pieces;
 
-/// One frame of NES pad state, same shape as `main::pad_state()`.
 pub type Pad = [(Button, bool); 8];
 
 const BUTTONS: [Button; 8] = [
@@ -40,19 +16,16 @@ const BUTTONS: [Button; 8] = [
     Button::Right,
 ];
 
-// Indices into `BUTTONS`.
 pub(crate) const BTN_A: usize = 0;
 pub(crate) const BTN_B: usize = 1;
 pub(crate) const BTN_DOWN: usize = 5;
 pub(crate) const BTN_LEFT: usize = 6;
 pub(crate) const BTN_RIGHT: usize = 7;
 
-/// Every button released.
 pub(crate) fn no_input() -> Pad {
     BUTTONS.map(|b| (b, false))
 }
 
-/// A pad with exactly these face/direction buttons held.
 pub(crate) fn hold(a: bool, b: bool, down: bool, left: bool, right: bool) -> Pad {
     let mut pad = no_input();
     pad[BTN_A].1 = a;
@@ -65,38 +38,22 @@ pub(crate) fn hold(a: bool, b: bool, down: bool, left: bool, right: bool) -> Pad
 
 const PLAY_STATE_ACTIVE: u8 = 1;
 
-/// All ten playfield columns filled.
 const FULL_ROW: u16 = 0x03FF;
 
-// El-Tetris board weights — higher is a better board.
 const W_HEIGHT: f32 = -0.510_066;
 const W_HOLES: f32 = -0.356_63;
 const W_BUMPINESS: f32 = -0.184_483;
 
-// NES clear scores 40/100/300/1200 scaled down to board-weight magnitude.
-// The real game multiplies by (level + 1), which is constant within a single
-// placement decision, so it cancels out of every comparison.
 const POINTS: [f32; 5] = [0.0, 0.40, 1.00, 3.00, 12.00];
 
-/// A 1-3 line clear that spends a clean well forfeits the Tetris it was
-/// holding, prorated by how much well depth is lost. Tuned so banking beats
-/// the height gains of dribbling.
 const W_WASTE_WELL: f32 = -12.0;
 
-/// Rightmost column, kept open for a vertical I.
 const WELL_COL: usize = 9;
-/// Reward per row of clean well depth, up to a full Tetris' worth.
+
 const W_WELL: f32 = 0.9;
 
-/// Score applied when the queued piece cannot be placed at all.
 const DEATH_PENALTY: f32 = -100.0;
 
-/// Stack height that abandons Tetris shaping, by fall speed. High speeds need
-/// a lower stack so the walk finishes before the piece grounds: worst-case
-/// walk is ~10 frames, and available frames are roughly (19 - h) × frames
-/// per row. At the 29 kill screen (9) the bot lives in danger mode and
-/// dribbles singles — a Tetris there is worth 30 of them, but only if the
-/// stack stays low enough to keep placing pieces where it wants.
 fn danger_height(level: u8) -> u8 {
     match frames_per_row(level) {
         1 => 9,
@@ -105,7 +62,6 @@ fn danger_height(level: u8) -> u8 {
     }
 }
 
-/// NES NTSC frames per gravity row, from the ROM's `framesPerDropTableNTSC`.
 fn frames_per_row(level: u8) -> u8 {
     match level {
         0..=8 => [48, 43, 38, 33, 28, 23, 18, 13, 8][level as usize],
@@ -118,7 +74,6 @@ fn frames_per_row(level: u8) -> u8 {
     }
 }
 
-/// A chosen landing: rotate to `orientation`, shift the anchor to `x`, drop.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Plan {
     pub orientation: u8,
@@ -128,7 +83,6 @@ pub struct Plan {
     pub piece: &'static str,
 }
 
-/// True if `cells` at anchor `(x, y)` overlaps the board, a wall, or the floor.
 fn collides(board: &[u16; 20], cells: &[(i8, i8); 4], x: i8, y: i8) -> bool {
     cells.iter().any(|&(dx, dy)| {
         let col = x + dx;
@@ -140,11 +94,9 @@ fn collides(board: &[u16; 20], cells: &[(i8, i8); 4], x: i8, y: i8) -> bool {
     })
 }
 
-/// Row the piece rests on when dropped from above at anchor column `x`.
-/// `None` if it does not fit at all (stack already at the top).
 fn landing(board: &[u16; 20], cells: &[(i8, i8); 4], x: i8) -> Option<i8> {
     let min_dy = cells.iter().map(|c| c.1).min().unwrap();
-    let mut y = -min_dy; // topmost cell sits at row 0
+    let mut y = -min_dy;
     if collides(board, cells, x, y) {
         return None;
     }
@@ -154,8 +106,6 @@ fn landing(board: &[u16; 20], cells: &[(i8, i8); 4], x: i8) -> Option<i8> {
     Some(y)
 }
 
-/// Write the piece into a copy of the board and clear any full rows.
-/// Returns the new board and the number of rows cleared.
 fn place(board: &[u16; 20], cells: &[(i8, i8); 4], x: i8, y: i8) -> ([u16; 20], u8) {
     let mut filled = *board;
     for &(dx, dy) in cells {
@@ -176,7 +126,6 @@ fn place(board: &[u16; 20], cells: &[(i8, i8); 4], x: i8, y: i8) -> ([u16; 20], 
     (out, lines)
 }
 
-/// Column heights measured from the floor (row 19 = height 1).
 fn heights(board: &[u16; 20]) -> [u8; 10] {
     let mut h = [0u8; 10];
     for (col, slot) in h.iter_mut().enumerate() {
@@ -190,15 +139,12 @@ fn heights(board: &[u16; 20]) -> [u8; 10] {
     h
 }
 
-/// Rows the stack towers over the well column, capped at a Tetris' worth.
 fn well_depth(board: &[u16; 20]) -> u8 {
     let h = heights(board);
     let stack = h[..WELL_COL].iter().copied().max().unwrap_or(0);
     stack.saturating_sub(h[WELL_COL]).min(4)
 }
 
-/// True if the well column has no covered empty cells. A dirty well cannot
-/// take a vertical I until it is dug out.
 fn well_clean(board: &[u16; 20]) -> bool {
     let mut covered = false;
     for row in board {
@@ -211,18 +157,12 @@ fn well_clean(board: &[u16; 20]) -> bool {
     true
 }
 
-/// Score of a settled board, higher is better. `pre` is the board before the
-/// placement: it distinguishes a harmless single (a gap outside the well,
-/// free points) from one that dribbles away the Tetris the well was holding.
 fn evaluate(pre: &[u16; 20], post: &[u16; 20], lines: u8, level: u8) -> f32 {
     let h = heights(post);
     let aggregate: f32 = h.iter().map(|&v| v as f32).sum();
 
     let shaping = h.iter().copied().max().unwrap_or(0) < danger_height(level);
-    // While shaping with a clean well, the deliberate step down into the well
-    // is not roughness. Everywhere else (dig-out, danger) that step is a pit
-    // that must be flattened to survive — scoring it as bumpiness is the
-    // pressure that fills the well back in.
+
     let bumpiness: f32 = if shaping && well_clean(post) {
         h[..WELL_COL]
             .windows(2)
@@ -248,15 +188,10 @@ fn evaluate(pre: &[u16; 20], post: &[u16; 20], lines: u8, level: u8) -> f32 {
 
     let mut score = W_HEIGHT * aggregate + W_HOLES * holes + W_BUMPINESS * bumpiness;
 
-    // Only chase Tetrises while the board is safely low; in danger the plain
-    // point values clear whatever clears.
     if shaping {
         if lines == 4 {
             score += POINTS[4];
         } else if lines > 0 {
-            // A clear through a clean well is harmless only if the well
-            // survives it intact; otherwise it forfeits the Tetris the well
-            // was holding, prorated by the depth spent.
             let forfeited = if well_clean(pre) {
                 let post = if well_clean(post) {
                     well_depth(post)
@@ -283,7 +218,6 @@ fn evaluate(pre: &[u16; 20], post: &[u16; 20], lines: u8, level: u8) -> f32 {
     score
 }
 
-/// Where the piece is when a plan is made.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Reach {
     pub orientation: u8,
@@ -291,9 +225,6 @@ pub struct Reach {
     pub y: i8,
 }
 
-/// Button presses needed to get from `cur` to `target` orientation: `(count,
-/// first button)`. A target one CCW step away is a single B press; everything
-/// else is A presses. Both buttons toggle the two-orientation pieces.
 fn rot_taps(cur: u8, target: u8) -> (u8, usize) {
     if cur == target {
         return (0, BTN_A);
@@ -310,29 +241,16 @@ fn rot_taps(cur: u8, target: u8) -> (u8, usize) {
     }
 }
 
-/// Frames of input to walk from `reach` to `(orientation, x)`. Each 2-frame
-/// press/release cycle fires one rotation AND one shift (independent
-/// newly-pressed edges), so the costs overlap rather than add.
 fn walk_cost(reach: &Reach, orientation: u8, x: i8) -> u8 {
     let (rot, _) = rot_taps(reach.orientation, orientation);
     let cols = (x - reach.x).unsigned_abs();
     rot.max(cols) * 2
 }
 
-/// Frames before the anchor reaches `landing_y` at this level's fall speed.
 fn frames_left(level: u8, piece_y: i8, landing_y: i8) -> i32 {
     ((landing_y - piece_y) as i32 * frames_per_row(level) as i32).max(0)
 }
 
-/// Best landing for `piece_id` on `board`, or `None` if nothing fits.
-///
-/// `next_piece_id` is the queued piece: every candidate is scored together
-/// with the best drop of that piece, so the bot can set up a Tetris it sees
-/// one piece ahead. `None` scores the current piece alone.
-///
-/// `reach` filters out landings the controller cannot walk to before gravity
-/// grounds the piece (level 29 falls one row per frame); `None` plans
-/// unrestrained.
 pub fn plan_for(
     board: &[u16; 20],
     piece_id: u8,
@@ -344,8 +262,6 @@ pub fn plan_for(
     best_plan(board, piece_id, orientations, next_piece_id, level, reach)
 }
 
-/// Best landing restricted to the piece's current orientation, for when
-/// rotation is blocked by the stack (NES Tetris has no wall kicks).
 fn plan_holding(
     board: &[u16; 20],
     piece_id: u8,
@@ -385,8 +301,6 @@ fn best_plan(
                 continue;
             };
             if let Some(r) = reach {
-                // +2 frames of margin: the spawn frame's pad is one frame late,
-                // and the lock races the final tap at level 29.
                 let cost = walk_cost(&r, orientation, x);
                 let avail = frames_left(level, r.y, y);
                 if cost > 0 && cost as i32 + 2 > avail {
@@ -412,8 +326,6 @@ fn best_plan(
     best
 }
 
-/// Highest `evaluate` reachable by dropping `piece_id` on `board`. `None` if it
-/// cannot be placed at all — the board is already topped out for it.
 fn best_placement(board: &[u16; 20], piece_id: u8, level: u8) -> Option<f32> {
     let orientations = pieces::orientations_for(piece_id)?;
     let mut best = None;
@@ -438,7 +350,6 @@ fn best_placement(board: &[u16; 20], piece_id: u8, level: u8) -> Option<f32> {
     best
 }
 
-/// What the bot is doing this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Step {
     #[default]
@@ -489,11 +400,6 @@ pub fn frame_to_pad(f: bitboard_engine::reachability::Frame) -> Pad {
     hold(f.a, f.b, f.down, f.left, f.right)
 }
 
-/// Fires exactly once, on the frame a piece becomes controllable.
-///
-/// `playState == 1` holds for the whole fall, so its *rising edge* is one
-/// spawn. Lock and line-clear states pass through in between, which re-arms
-/// the latch for the next piece for free.
 #[derive(Default)]
 pub struct SpawnLatch {
     last_play_state: u8,
@@ -504,7 +410,6 @@ impl SpawnLatch {
         self.last_play_state = 0;
     }
 
-    /// Returns `true` on the frame a new piece becomes active.
     pub fn tick(&mut self, play_state: u8) -> bool {
         let spawned = play_state == PLAY_STATE_ACTIVE && self.last_play_state != PLAY_STATE_ACTIVE;
         self.last_play_state = play_state;
@@ -512,21 +417,19 @@ impl SpawnLatch {
     }
 }
 
-/// Two consecutive rotation presses that changed nothing: rotation is blocked.
 const ROT_FAILURE_LIMIT: u8 = 2;
-/// The bot: one plan per spawned piece, walked there a tap at a time.
+
 #[derive(Default)]
 pub struct Bot {
     latch: SpawnLatch,
     plan: Option<Plan>,
-    /// Queued piece and level at plan time, for mid-fall replans.
+
     next: u8,
     level: u8,
-    /// True when this frame presses a button (rotations and shifts need a
-    /// release in between; the ROM fires on the newly-pressed edge).
+
     toggle: bool,
     step: Step,
-    /// Orientation at the last rotation press, to detect blocked rotations.
+
     last_press_orient: u8,
     rot_failures: u8,
 }
@@ -540,11 +443,9 @@ impl Bot {
         self.step
     }
 
-    /// Consumes this frame's RAM state and returns the pad to apply.
     pub fn pad(&mut self, state: &RamState) -> Pad {
         let spawned = self.latch.tick(state.play_state);
 
-        // Only drive the game itself, never the menus.
         if !(4u8..=6).contains(&state.game_mode) {
             self.plan = None;
             self.step = Step::Idle;
@@ -575,9 +476,6 @@ impl Bot {
             return no_input();
         }
 
-        // Replan when the walk can no longer finish before the piece grounds
-        // (gravity at 29+ outruns most plans), or when rotation is blocked:
-        // fall back to the best landing in the orientation we are stuck with.
         if let Some(plan) = self.plan {
             let reach = Reach {
                 orientation: state.current_piece_id,
@@ -612,8 +510,6 @@ impl Bot {
         }
 
         if self.plan.is_none() {
-            // Nothing reachable (about to top out): steer at the best board
-            // anyway and let the piece lock where it locks.
             self.plan = plan_for(
                 &state.board,
                 state.current_piece_id,
@@ -636,15 +532,10 @@ impl Bot {
         };
 
         if rot == 0 && dir == 0 {
-            // Positioned. Holding down locks fast, and the ROM scores no
-            // soft-drop points, so it costs nothing. (Shifting is disabled
-            // while down is held, but nothing is left to shift.)
             self.step = Step::Drop;
             return hold(false, false, true, false, false);
         }
 
-        // Alternate press and release frames. A press frame rotates AND
-        // shifts at once when both remain.
         if !self.toggle {
             self.toggle = true;
             return no_input();
@@ -687,8 +578,6 @@ impl Bot {
 mod tests {
     use super::*;
 
-    /// A synthetic active-play state; `prime` first with a non-active frame
-    /// so the spawn latch fires exactly once.
     fn ram(piece: u8, x: i8, y: i8, level: u8, board: &[u16; 20]) -> RamState {
         RamState {
             game_mode: 4,
@@ -717,7 +606,7 @@ mod tests {
     #[test]
     fn o_piece_lands_flat_on_empty_board() {
         let board = [0u16; 20];
-        let cells = pieces::cells(10).unwrap(); // O
+        let cells = pieces::cells(10).unwrap();
         assert_eq!(landing(&board, &cells, 1), Some(18));
 
         let (settled, lines) = place(&board, &cells, 1, 18);
@@ -727,9 +616,6 @@ mod tests {
         assert_eq!(heights(&settled), [2, 2, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
-    // --- scoring policy -------------------------------------------------
-
-    /// Four-high stack, clean well, I in hand: take the Tetris.
     #[test]
     fn planner_prefers_tetris_in_the_right_well() {
         let mut board = [0u16; 20];
@@ -741,7 +627,6 @@ mod tests {
         assert_eq!(plan.x, 9);
     }
 
-    /// The I is next: don't cash a double through the well now.
     #[test]
     fn planner_uses_the_next_piece() {
         let mut board = [0u16; 20];
@@ -755,8 +640,6 @@ mod tests {
         );
     }
 
-    /// The I is *not* next (it's a T): still don't cash a double through the
-    /// well — bank the piece and keep the Tetris for later.
     #[test]
     fn planner_banks_when_tetris_not_visible() {
         let mut board = [0u16; 20];
@@ -771,21 +654,19 @@ mod tests {
         );
     }
 
-    /// A single through a gap outside the well costs nothing: take the points.
     #[test]
     fn planner_takes_harmless_single() {
         let mut board = [0u16; 20];
-        board[19] = 0x03FF & !0x30; // full bottom row, gap at columns 4-5
+        board[19] = 0x03FF & !0x30;
         let plan = plan_for(&board, 10, None, 0, None).unwrap();
         assert_eq!(plan.lines, 1, "a harmless single is free points");
     }
 
-    /// At the danger height, survival beats Tetris shaping: clear anything.
     #[test]
     fn planner_takes_any_clear_in_danger() {
         let mut board = [0u16; 20];
         for row in 7..20 {
-            board[row] = 0x00FF; // 13-high stack, columns 8-9 open
+            board[row] = 0x00FF;
         }
         let plan = plan_for(&board, 10, None, 0, None).unwrap();
         assert_eq!(
@@ -794,20 +675,16 @@ mod tests {
         );
     }
 
-    // --- reachability ----------------------------------------------------
-
     #[test]
     fn rot_taps_prefers_ccw_when_one_step_back() {
-        assert_eq!(rot_taps(0, 3), (1, BTN_B)); // T up -> T left: one CCW
-        assert_eq!(rot_taps(0, 2), (2, BTN_A)); // T up -> T down: two CW
-        assert_eq!(rot_taps(3, 0), (1, BTN_A)); // T left -> T up: one CW (wraps)
-        assert_eq!(rot_taps(5, 4), (1, BTN_B)); // J
-        assert_eq!(rot_taps(17, 18).0, 1); // I toggles either way
-        assert_eq!(rot_taps(10, 10).0, 0); // O never rotates
+        assert_eq!(rot_taps(0, 3), (1, BTN_B));
+        assert_eq!(rot_taps(0, 2), (2, BTN_A));
+        assert_eq!(rot_taps(3, 0), (1, BTN_A));
+        assert_eq!(rot_taps(5, 4), (1, BTN_B));
+        assert_eq!(rot_taps(17, 18).0, 1);
+        assert_eq!(rot_taps(10, 10).0, 0);
     }
 
-    /// Rotation and shift presses fire on the same frames, so the walk cost
-    /// is the max, not the sum.
     #[test]
     fn walk_cost_overlaps_rotation_and_shift() {
         let reach = Reach {
@@ -815,23 +692,21 @@ mod tests {
             x: 5,
             y: 0,
         };
-        assert_eq!(walk_cost(&reach, 2, 8), 6); // 2 rotations, 3 columns
-        assert_eq!(walk_cost(&reach, 0, 5), 0); // already there
-        assert_eq!(walk_cost(&reach, 0, 9), 8); // 4 columns, no rotation
+        assert_eq!(walk_cost(&reach, 2, 8), 6);
+        assert_eq!(walk_cost(&reach, 0, 5), 0);
+        assert_eq!(walk_cost(&reach, 0, 9), 8);
     }
 
-    /// At level 29 a mid-fall piece cannot reach far landings; the planner
-    /// must only offer landings the walk can finish in time.
     #[test]
     fn planner_skips_unreachable_landings() {
         let mut board = [0u16; 20];
         for row in 16..20 {
-            board[row] = 0x00FF; // low stack on columns 0..7
+            board[row] = 0x00FF;
         }
         let reach = Reach {
             orientation: 0,
             x: 5,
-            y: 12, // already deep: ~3 frames of fall left at level 29
+            y: 12,
         };
         let plan = plan_for(&board, 0, None, 29, Some(reach)).unwrap();
         let cells = pieces::cells(plan.orientation).unwrap();
@@ -844,20 +719,17 @@ mod tests {
         );
     }
 
-    /// When the preferred landing is out of walk range, plan_for still
-    /// returns a placement the controller can finish before gravity (T02).
     #[test]
     fn preferred_unreachable_still_yields_walkable_fallback() {
         let mut board = [0u16; 20];
         for row in 12..20 {
-            board[row] = 0x01FF; // tall stack, col 9 open for the well
+            board[row] = 0x01FF;
         }
-        // Preferred without timing: vertical I into the well (Tetris).
+
         let preferred = plan_for(&board, 17, None, 29, None).expect("unrestricted plan");
 
-        // Mid-fall anchor far from the well: the preferred walk cannot finish.
         let reach = Reach {
-            orientation: 17, // I vertical
+            orientation: 17,
             x: 0,
             y: 8,
         };
@@ -889,8 +761,6 @@ mod tests {
         );
     }
 
-    // --- controller -------------------------------------------------------
-
     fn primed_bot(state: &RamState) -> Bot {
         let mut bot = Bot::default();
         let mut idle = RamState {
@@ -898,7 +768,7 @@ mod tests {
             ..state.clone()
         };
         idle.game_mode = 4;
-        bot.pad(&idle); // arm the latch
+        bot.pad(&idle);
         bot
     }
 
@@ -907,7 +777,7 @@ mod tests {
         let board = [0u16; 20];
         let state = ram(0, 5, 0, 0, &board);
         let mut bot = primed_bot(&state);
-        bot.pad(&state); // spawn frame: plans
+        bot.pad(&state);
         bot.plan = Some(Plan {
             orientation: 1,
             x: 8,
@@ -915,7 +785,7 @@ mod tests {
             lines: 0,
             piece: "T",
         });
-        bot.toggle = true; // the spawn frame already spent a walk step
+        bot.toggle = true;
 
         let press = bot.pad(&state);
         let is_down = |i: usize| press[i].1;
@@ -936,7 +806,7 @@ mod tests {
         let mut bot = primed_bot(&state);
         bot.pad(&state);
         bot.plan = Some(Plan {
-            orientation: 3, // one CCW from T up
+            orientation: 3,
             x: 5,
             score: 0.0,
             lines: 0,
@@ -967,8 +837,6 @@ mod tests {
 
     #[test]
     fn pad_replans_when_walk_runs_out_of_time() {
-        // Level 29, piece at row 12 over a solid 4-high floor: every landing
-        // is 3 rows down, so ~3 frames of fall remain.
         let mut board = [0u16; 20];
         for row in 16..20 {
             board[row] = 0x03FF;
@@ -978,7 +846,7 @@ mod tests {
         bot.pad(&state);
         bot.plan = Some(Plan {
             orientation: 2,
-            x: 8, // 2 rotations + 3 columns: 8 frames, not walkable
+            x: 8,
             score: 0.0,
             lines: 0,
             piece: "T",
@@ -995,9 +863,6 @@ mod tests {
 
     #[test]
     fn pad_replans_when_rotation_is_blocked() {
-        // The synthetic state never changes orientation, simulating a
-        // rotation blocked by the stack. After two failed presses the bot
-        // must stop trying and plan with the orientation it has.
         let board = [0u16; 20];
         let state = ram(0, 5, 0, 0, &board);
         let mut bot = primed_bot(&state);

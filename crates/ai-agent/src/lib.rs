@@ -1,11 +1,8 @@
-//! Neural AI Tetris agent, hybrid feature extractor, and parallel evolutionary training.
-
 pub mod benchmark;
 pub mod checkpoint;
 pub mod evolution;
 pub mod features;
 pub mod fitness;
-pub mod hand_prior;
 pub mod model;
 pub mod phase;
 
@@ -19,6 +16,5 @@ pub use evolution::{
 };
 pub use features::FeatureExtractor;
 pub use fitness::{FitnessConfig, FitnessEvaluator};
-pub use hand_prior::HandPrior;
 pub use model::{EvaluationMLP, INPUT_DIM};
 pub use phase::PhaseUs;

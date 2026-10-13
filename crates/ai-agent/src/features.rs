@@ -1,5 +1,3 @@
-//! Feature extraction translating post-placement board states into normalized tensors.
-
 use crate::model::INPUT_DIM;
 use bitboard_engine::board::{BitBoard, BoardStats};
 use bitboard_engine::pieces::type_index;
@@ -8,18 +6,6 @@ use bitboard_engine::reachability::danger_height;
 pub struct FeatureExtractor;
 
 impl FeatureExtractor {
-    /// Extracts the normalized 70-element feature vector.
-    ///
-    /// Layout:
-    /// - 0..10: Column heights / 20.0
-    /// - 10..20: Column holes / 10.0
-    /// - 20..30: Column covered blocks / 40.0
-    /// - 30..40: Column well depths / 20.0
-    /// - 40..54: Global board metrics (14 scalars)
-    /// - 54..61: One-hot current piece (7 scalars)
-    /// - 61..68: One-hot next piece (7 scalars; uniform 1/7 if None)
-    /// - 68: Normalized level (level / 29.0)
-    /// - 69: Normalized lines cleared (lines_cleared / 4.0)
     #[inline]
     pub fn extract(
         board: &BitBoard,
@@ -41,7 +27,6 @@ impl FeatureExtractor {
         )
     }
 
-    /// Same features as [`extract`] but reuses precomputed [`BoardStats`] for `board`.
     #[inline]
     pub fn extract_with(
         stats: &BoardStats,
@@ -54,22 +39,18 @@ impl FeatureExtractor {
     ) -> [f32; INPUT_DIM] {
         let mut f = [0.0f32; INPUT_DIM];
 
-        // 1. Column heights (10)
         for i in 0..10 {
             f[i] = stats.heights[i] as f32 / 20.0;
         }
 
-        // 2. Column holes (10)
         for i in 0..10 {
             f[10 + i] = stats.col_holes[i] as f32 / 10.0;
         }
 
-        // 3. Column covered blocks (10)
         for i in 0..10 {
             f[20 + i] = stats.col_covered[i] as f32 / 40.0;
         }
 
-        // 4. Column well depths (10) — derived from heights (neighbors)
         for c in 0..10 {
             let h = stats.heights[c];
             let left_h = if c == 0 { 20 } else { stats.heights[c - 1] };
@@ -79,7 +60,6 @@ impl FeatureExtractor {
             f[30 + c] = well as f32 / 20.0;
         }
 
-        // 5. Global board metrics (14)
         let max_h = stats.max_height;
         let well_clean = stats.well_clean;
         let danger_h = danger_height(level);
@@ -103,13 +83,11 @@ impl FeatureExtractor {
         };
         f[53] = stats.ready_rows as f32 / 4.0;
 
-        // 6. Context: Current piece one-hot (7)
         let curr_idx = type_index(current_piece_id);
         if curr_idx < 7 {
             f[54 + curr_idx] = 1.0;
         }
 
-        // 7. Context: Next piece one-hot (7)
         match next_piece_id {
             Some(next_id) => {
                 let next_idx = type_index(next_id);
@@ -124,10 +102,8 @@ impl FeatureExtractor {
             }
         }
 
-        // 8. Context: Normalized level (1)
         f[68] = (level as f32 / 29.0).min(1.5);
 
-        // 9. Context: Lines cleared (1)
         f[69] = lines_cleared as f32 / 4.0;
 
         f
@@ -144,13 +120,13 @@ mod tests {
         let feat = FeatureExtractor::extract(&b, &b, 0, 0x02, Some(0x07), 9);
         assert_eq!(feat.len(), INPUT_DIM);
         assert_eq!(INPUT_DIM, 70);
-        // Clean well should be 1.0
+
         assert_eq!(feat[49], 1.0);
-        // Level 9 should be 9.0 / 29.0
+
         assert!((feat[68] - (9.0 / 29.0)).abs() < 1e-4);
-        // Current piece 0x02 is T -> type_index 0
+
         assert_eq!(feat[54], 1.0);
-        // Next piece 0x07 is J -> type_index 1
+
         assert_eq!(feat[61 + 1], 1.0);
     }
 
@@ -166,14 +142,13 @@ mod tests {
     #[test]
     fn test_danger_flag_at_level_29() {
         let mut b = BitBoard::empty();
-        // Height 10 at level 9: danger_height(9) == 13 -> danger flag should be 0.0
+
         for r in 10..20 {
             b.0[r] |= 1 << 0;
         }
         let feat_lv9 = FeatureExtractor::extract(&b, &b, 0, 0x02, Some(0x02), 9);
         assert_eq!(feat_lv9[50], 0.0);
 
-        // Height 10 at level 29: danger_height(29) == 9 -> danger flag should be 1.0
         let feat_lv29 = FeatureExtractor::extract(&b, &b, 0, 0x02, Some(0x02), 29);
         assert_eq!(feat_lv29[50], 1.0);
     }

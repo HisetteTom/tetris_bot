@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT_DIR"
+
+REMOTE_HOST="${TETRIS_REMOTE:-workstation}"
+REMOTE_DIR="~/Tetris_bot"
+
+# Catppuccin Macchiato colors
+PEACH="\033[38;2;245;169;127m"
+TEAL="\033[38;2;139;213;202m"
+GREEN="\033[38;2;166;218;149m"
+YELLOW="\033[38;2;238;212;159m"
+SUBTEXT="\033[38;2;165;173;203m"
+RESET="\033[0m"
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+  pull)
+    echo -e "${PEACH}==> Pulling latest checkpoints & logs from ${REMOTE_HOST}...${RESET}"
+    mkdir -p checkpoints traces
+    ssh "$REMOTE_HOST" "tar czf - -C ${REMOTE_DIR} checkpoints/best.bin checkpoints/best_score.bin checkpoints/latest.bin traces/best_score.json training_log.jsonl 2>/dev/null || tar czf - -C ${REMOTE_DIR} checkpoints/best.bin checkpoints/latest.bin" | tar xzf -
+    ls -lh checkpoints/*.bin
+    if [[ -f traces/best_score.json ]]; then
+      echo -e "${YELLOW}==> All-Time Record Score on Record:${RESET}"
+      cat traces/best_score.json
+    fi
+    echo -e "${GREEN}==> Pulled checkpoints successfully!${RESET}"
+    ;;
+
+  push-code)
+    echo -e "${PEACH}==> Syncing code to ${REMOTE_HOST} and compiling...${RESET}"
+    tar czf - Cargo.toml Cargo.lock crates TetrisGYM/tetris.nes | ssh "$REMOTE_HOST" "mkdir -p ${REMOTE_DIR}/checkpoints ${REMOTE_DIR}/traces && tar xzf - -C ${REMOTE_DIR} && source ~/.cargo/env && cd ${REMOTE_DIR} && cargo build --release -p ai-agent --bin train --bin validate"
+    echo -e "${GREEN}==> Remote workstation code is up-to-date and compiled!${RESET}"
+    ;;
+
+  reset)
+    echo -e "${PEACH}==> Resetting server checkpoints to start fresh from Gen 0...${RESET}"
+    ssh "$REMOTE_HOST" "killall -9 train 2>/dev/null || true; rm -f ${REMOTE_DIR}/checkpoints/best.bin ${REMOTE_DIR}/checkpoints/best_score.bin ${REMOTE_DIR}/checkpoints/latest.bin ${REMOTE_DIR}/traces/best_score.json ${REMOTE_DIR}/training_log.jsonl"
+    rm -f checkpoints/best.bin checkpoints/best_score.bin checkpoints/latest.bin traces/best_score.json training_log.jsonl
+    echo -e "${GREEN}==> Reset complete! Next training run will start fresh from Gen 0 (2.8B model is safely kept in checkpoints/best_3b_backup.bin).${RESET}"
+    ;;
+
+  push-model)
+    echo -e "${PEACH}==> Explicitly uploading local checkpoints/best.bin to ${REMOTE_HOST}...${RESET}"
+    tar czf - checkpoints/best.bin | ssh "$REMOTE_HOST" "mkdir -p ${REMOTE_DIR}/checkpoints && tar xzf - -C ${REMOTE_DIR} && rm -f ${REMOTE_DIR}/checkpoints/latest.bin"
+    echo -e "${GREEN}==> Uploaded local checkpoints/best.bin to ${REMOTE_HOST}!${RESET}"
+    ;;
+
+  status)
+    echo -e "${PEACH}==> Checking training status on ${REMOTE_HOST}...${RESET}"
+    ssh "$REMOTE_HOST" "ps -ef | grep '[t]arget/release/train' || echo 'No active training process running.'; echo ''; echo '--- Latest 8 Generations (training_log.jsonl) ---'; tail -n 8 ${REMOTE_DIR}/training_log.jsonl 2>/dev/null || true; echo ''; echo '--- Latest Console Output (train_run.log) ---'; tail -n 12 ${REMOTE_DIR}/train_run.log 2>/dev/null | tr '\r' '\n' | tail -n 10 || true"
+    ;;
+
+  stop)
+    echo -e "${PEACH}==> Stopping trainer on ${REMOTE_HOST}...${RESET}"
+    ssh "$REMOTE_HOST" "killall -INT train && echo 'Signal sent (finishing active generation)...' || echo 'No active training process.'"
+    ;;
+
+  train-comp)
+    HOURS="${1:-8}"
+    MINS=$((HOURS * 60))
+    echo -e "${PEACH}==> Starting detached Level 18 -> 39 Competition Training on ${REMOTE_HOST} for ${HOURS}h (${MINS}m)...${RESET}"
+    "$0" push-code
+    ssh "$REMOTE_HOST" "killall -9 train 2>/dev/null || true"
+    ssh -f "$REMOTE_HOST" "cd ${REMOTE_DIR} && source ~/.cargo/env && nohup ./target/release/train --resume --competition -p 128 -s 10 -m ${MINS} > train_run.log 2>&1 < /dev/null"
+    sleep 1
+    ssh "$REMOTE_HOST" "ps -ef | grep '[t]arget/release/train'"
+    echo -e "${GREEN}==> Training launched in background! Use './bot status' to check progress or './bot pull' anytime.${RESET}"
+    ;;
+
+  train-29)
+    HOURS="${1:-8}"
+    MINS=$((HOURS * 60))
+    echo -e "${PEACH}==> Starting detached Level 29 Killscreen Training on ${REMOTE_HOST} for ${HOURS}h (${MINS}m)...${RESET}"
+    "$0" push-code
+    ssh "$REMOTE_HOST" "killall -9 train 2>/dev/null || true"
+    ssh -f "$REMOTE_HOST" "cd ${REMOTE_DIR} && source ~/.cargo/env && nohup ./target/release/train --resume --level 29 -p 128 -s 10 -m ${MINS} > train_run.log 2>&1 < /dev/null"
+    sleep 1
+    ssh "$REMOTE_HOST" "ps -ef | grep '[t]arget/release/train'"
+    echo -e "${GREEN}==> Training launched in background! Use './bot status' to check progress or './bot pull' anytime.${RESET}"
+    ;;
+
+  comp)
+    echo -e "${PEACH}==> Ranking Competition Model (checkpoints/best.bin) in Level 18 -> 39 Mode...${RESET}"
+    cargo run --quiet --release -p ai-agent --bin validate -- --checkpoint checkpoints/best.bin --competition
+    ;;
+
+  comp-score)
+    MODEL="checkpoints/best_score.bin"
+    if [[ ! -f "$MODEL" ]]; then
+      MODEL="checkpoints/best.bin"
+    fi
+    echo -e "${PEACH}==> Ranking All-Time Record Score Model ($MODEL) in Level 18 -> 39 Mode...${RESET}"
+    cargo run --quiet --release -p ai-agent --bin validate -- --checkpoint "$MODEL" --competition
+    ;;
+
+  rank)
+    LEVEL="${1:-29}"
+    CAP="${2:-2500}"
+    echo -e "${PEACH}==> Ranking 2.8B Unlimited Model (checkpoints/best_3b_backup.bin) on Level ${LEVEL} (piece cap: ${CAP})...${RESET}"
+    cargo run --quiet --release -p ai-agent --bin validate -- --checkpoint checkpoints/best_3b_backup.bin --level "$LEVEL" --cap "$CAP"
+    ;;
+
+  watch-comp)
+    SEED=""
+    if [[ $# -gt 0 && "$1" != --* ]]; then
+      SEED="$1"
+      shift
+    fi
+    if [[ -z "$SEED" ]]; then
+      echo -e "${TEAL}==> Finding #1 highest-scoring seed for Competition Model (18 -> 39)...${RESET}"
+      SEED="$(cargo run --quiet --release -p ai-agent --bin validate -- --checkpoint checkpoints/best.bin --competition --best-seed-only)"
+    fi
+    echo -e "${GREEN}==> Launching Desktop App (Level 18 -> 39 Competition) with Seed ${SEED}...${RESET}"
+    cargo run --release -p desktop-app -- --ai --checkpoint checkpoints/best.bin --competition --seed "$SEED" "$@"
+    ;;
+
+  watch-best-score)
+    MODEL="checkpoints/best_score.bin"
+    if [[ ! -f "$MODEL" ]]; then
+      MODEL="checkpoints/best.bin"
+    fi
+    SEED=""
+    if [[ $# -gt 0 && "$1" != --* ]]; then
+      SEED="$1"
+      shift
+    elif [[ -f traces/best_score.json ]]; then
+      SEED="$(grep -o '"seed": *"[^"]*"' traces/best_score.json 2>/dev/null | cut -d'"' -f4 || true)"
+      if [[ -z "$SEED" ]]; then
+        SEED="$(grep -o '"seed": *[0-9]*' traces/best_score.json 2>/dev/null | awk '{print $2}' || true)"
+      fi
+    fi
+    if [[ -z "$SEED" ]]; then
+      echo -e "${TEAL}==> Finding #1 highest-scoring seed for Record Score Model (18 -> 39)...${RESET}"
+      SEED="$(cargo run --quiet --release -p ai-agent --bin validate -- --checkpoint "$MODEL" --competition --best-seed-only)"
+    fi
+    echo -e "${GREEN}==> Launching Desktop App (Record Score Model: $MODEL) with Seed ${SEED}...${RESET}"
+    cargo run --release -p desktop-app -- --ai --checkpoint "$MODEL" --competition --seed "$SEED" "$@"
+    ;;
+
+  watch)
+    SEED=""
+    LEVEL="29"
+    if [[ $# -gt 0 && "$1" != --* ]]; then
+      SEED="$1"
+      shift
+    fi
+    if [[ $# -gt 0 && "$1" != --* ]]; then
+      LEVEL="$1"
+      shift
+    fi
+    if [[ -z "$SEED" ]]; then
+      echo -e "${TEAL}==> Finding #1 highest-scoring seed for 2.8B Unlimited Model on Level ${LEVEL}...${RESET}"
+      SEED="$(cargo run --quiet --release -p ai-agent --bin validate -- --checkpoint checkpoints/best_3b_backup.bin --level "$LEVEL" --cap 2500 --best-seed-only)"
+    fi
+    echo -e "${GREEN}==> Launching Desktop App (2.8B Unlimited Model) on Level ${LEVEL} with Seed ${SEED}...${RESET}"
+    cargo run --release -p desktop-app -- --ai --checkpoint checkpoints/best_3b_backup.bin --level "$LEVEL" --seed "$SEED" "$@"
+    ;;
+
+  *)
+    echo -e "${PEACH}NES Tetris Bot — One-Command Helper${RESET}"
+    echo ""
+    echo -e "${YELLOW}Competition Mode (18 -> 39, trained from scratch in checkpoints/best.bin):${RESET}"
+    echo -e "  ${TEAL}./bot train-comp [hours]${RESET}      Train Level 18 -> 39 competition model on server (stacks across runs)"
+    echo -e "  ${TEAL}./bot status${RESET}                  Check live training status & recent generations on server"
+    echo -e "  ${TEAL}./bot stop${RESET}                    Gracefully stop server training"
+    echo -e "  ${TEAL}./bot pull${RESET}                    Pull trained models & traces to laptop"
+    echo -e "  ${TEAL}./bot comp${RESET}                    Rank all 10 seeds for Held-Out Champion (best.bin)"
+    echo -e "  ${TEAL}./bot comp-score${RESET}              Rank all 10 seeds for Record Score Model (best_score.bin)"
+    echo -e "  ${TEAL}./bot watch-comp [seed]${RESET}       Watch #1 seed with Held-Out Champion (best.bin)"
+    echo -e "  ${TEAL}./bot watch-best-score [seed]${RESET}  Watch record run with All-Time Record Score Model (best_score.bin)"
+    echo -e "  ${TEAL}./bot reset${RESET}                   Reset Competition Model back to Gen 0"
+    echo ""
+    echo -e "${YELLOW}Default / Unlimited Mode (uses your 2.8B model in checkpoints/best_3b_backup.bin):${RESET}"
+    echo -e "  ${TEAL}./bot rank [level] [cap]${RESET}   Rank all 10 seeds with the 2.8B model (default: Level 29, cap 2500)"
+    echo -e "  ${TEAL}./bot watch [seed] [level]${RESET} Watch #1 seed (or custom seed) with the 2.8B model (default: Level 29)"
+    ;;
+esac

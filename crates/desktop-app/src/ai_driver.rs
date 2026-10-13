@@ -1,12 +1,7 @@
-//! Neural AI driver evaluating board states via EvaluationMLP and replaying
-//! frame-exact controller walks to the chosen landing.
-
-use ai_agent::{
-    CheckpointManager, EvaluationMLP, FeatureExtractor, FitnessEvaluator, PhaseUs,
-};
+use ai_agent::{CheckpointManager, EvaluationMLP, FeatureExtractor, FitnessEvaluator, PhaseUs};
 use bitboard_engine::board::BitBoard;
 use bitboard_engine::pieces;
-use bitboard_engine::walk::{fall_frames, plan_walks, spawn_anchor, Anchor, Placement, Walk};
+use bitboard_engine::walk::{fall_frames, plan_walks, Anchor, Placement, Walk};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -35,14 +30,25 @@ pub struct AiDriver {
 }
 
 impl AiDriver {
+    #[cfg(test)]
     pub fn new_default() -> Self {
-        let best_path = if Path::new("checkpoints/best.bin").exists() {
+        Self::from_checkpoint(None)
+    }
+
+    pub fn from_checkpoint(explicit_path: Option<&Path>) -> Self {
+        let best_path = if let Some(p) = explicit_path {
+            p.to_path_buf()
+        } else if Path::new("checkpoints/best.bin").exists() {
             PathBuf::from("checkpoints/best.bin")
         } else if Path::new("../../checkpoints/best.bin").exists() {
             PathBuf::from("../../checkpoints/best.bin")
         } else if let Ok(manifest) = std::env::var("CARGO_MANIFEST_DIR") {
             let p = Path::new(&manifest).join("../../checkpoints/best.bin");
-            if p.exists() { p } else { PathBuf::from("checkpoints/best.bin") }
+            if p.exists() {
+                p
+            } else {
+                PathBuf::from("checkpoints/best.bin")
+            }
         } else {
             PathBuf::from("checkpoints/best.bin")
         };
@@ -120,7 +126,6 @@ impl AiDriver {
         )
     }
 
-    /// The current walk target as a heuristic-bot `Plan` for the shared HUD.
     pub fn plan(&self) -> Option<Plan> {
         let (orientation, x) = self.target?;
         Some(Plan {
@@ -136,8 +141,6 @@ impl AiDriver {
         self.step
     }
 
-    /// Score every executable placement directly with EvaluationMLP (2-ply lookahead)
-    /// and return the winning physical Placement.
     pub fn choose_placement(&mut self, state: &RamState, anchor: Anchor) -> Option<Placement> {
         let t0 = Instant::now();
         let mut phases = PhaseUs::default();
@@ -162,7 +165,6 @@ impl AiDriver {
         let mut candidates: Vec<Cand> = Vec::with_capacity(36);
 
         if placements.is_empty() {
-            // Near-ceiling fallback: unconstrained legal landings
             for &ori in pieces::orientations_for(state.current_piece_id).unwrap_or(&[]) {
                 if let Some(cells) = pieces::cells(ori) {
                     let min_dx = cells.iter().map(|c| c.0).min().unwrap_or(0);
@@ -258,13 +260,7 @@ impl AiDriver {
         Some(best_cand.placement)
     }
 
-    /// Pad control loop for the Neural AI.
-    ///
-    /// Evaluates placement on spawn and replays exact frame-by-frame Joypad button sequences
-    /// from the Controller Walk BFS (`plan_walks`). Monitors real-time RAM desyncs and
-    /// replans immediately from live coordinates if a deviation occurs mid-fall.
     pub fn pad(&mut self, state: &RamState) -> Pad {
-        // Only drive active gameplay (game_mode 4..=6) when drop speed is initialized.
         if !(4u8..=6).contains(&state.game_mode) || state.drop_speed == 0 {
             self.current_walk = None;
             self.target = None;
@@ -314,10 +310,9 @@ impl AiDriver {
 
         if self.walk_step_idx >= walk.frames.len() {
             self.step = Step::Drop;
-            return crate::bot::hold(false, false, true, false, false);
+            return no_input();
         }
 
-        // Real-time RAM desync monitoring: verify active piece coordinates against expected walk step
         let desync = if self.walk_step_idx < walk.expected.len() {
             let (exp_ori, exp_x, exp_y) = walk.expected[self.walk_step_idx];
             state.current_piece_id != exp_ori || state.piece_x != exp_x || state.piece_y != exp_y
@@ -365,7 +360,7 @@ impl AiDriver {
         let walk = self.current_walk.as_ref().unwrap();
         if self.walk_step_idx >= walk.frames.len() {
             self.step = Step::Drop;
-            return crate::bot::hold(false, false, true, false, false);
+            return no_input();
         }
 
         let frame = walk.frames[self.walk_step_idx];
@@ -378,6 +373,7 @@ impl AiDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bitboard_engine::walk::spawn_anchor;
 
     fn ram(piece: u8, x: i8, y: i8, level: u8, board: &[u16; 20]) -> RamState {
         RamState {
@@ -397,17 +393,15 @@ mod tests {
     #[test]
     fn ai_driver_positions_and_streams_walk() {
         let board = [0u16; 20];
-        let state = ram(0, 5, 0, 9, &board); // T piece at (5, 0)
+        let state = ram(0, 5, 0, 9, &board);
         let mut ai = AiDriver::new_default();
 
-        // Prime the spawn latch
         let pre_state = RamState {
             play_state: 0,
             ..state
         };
         ai.pad(&pre_state);
 
-        // Frame 1: Spawn frame, plans move and initiates walk
         let _pad1 = ai.pad(&state);
         assert!(ai.plan().is_some());
         assert!(ai.current_walk.is_some());
@@ -425,10 +419,9 @@ mod tests {
             ..state
         };
         ai.pad(&pre_state);
-        ai.pad(&state); // plans walk
+        ai.pad(&state);
         assert_eq!(ai.desync_count, 0);
 
-        // Artificially change coordinates to simulate mid-fall collision or dropped frame
         let desynced_state = ram(0, 7, 2, 9, &board);
         ai.pad(&desynced_state);
         assert_eq!(ai.desync_count, 1, "desync should be detected and recorded");
@@ -439,10 +432,13 @@ mod tests {
     fn test_choose_placement_debug() {
         let mut ai = AiDriver::new_default();
         let board = [0u16; 20];
-        let state = ram(0x02, 5, 0, 29, &board); // T piece at level 29
+        let state = ram(0x02, 5, 0, 29, &board);
         let anchor = spawn_anchor(0x02);
         let p = ai.choose_placement(&state, anchor);
-        println!("CHOSEN: {:?}", p.as_ref().map(|x| (x.orientation, x.x, x.y, x.walk.len())));
+        println!(
+            "CHOSEN: {:?}",
+            p.as_ref().map(|x| (x.orientation, x.x, x.y, x.walk.len()))
+        );
         assert!(p.is_some());
     }
 }

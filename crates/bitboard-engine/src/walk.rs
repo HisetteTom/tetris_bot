@@ -1,10 +1,3 @@
-//! BFS walk planner over ROM piece physics.
-//!
-//! Searches button-frame sequences from an anchor state to every reachable
-//! landing, validating intermediate rotations, translations, gravity and
-//! collisions. Each accepted placement carries its complete `Walk` for exact
-//! replay by the live controller.
-
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -13,10 +6,8 @@ use crate::board::BitBoard;
 use crate::pieces;
 use crate::reachability::{frames_per_row, step_piece, valid_position, Frame, StepOutcome};
 
-/// The exact controller path for one placement: one pad state per frame.
 pub use crate::reachability::Walk;
 
-/// An executable placement: target landing plus the validated walk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placement {
     pub orientation: u8,
@@ -27,7 +18,6 @@ pub struct Placement {
     pub walk: Walk,
 }
 
-/// A live piece state, mirroring ROM `currentPiece`, `tetriminoX/Y` and `fallTimer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Anchor {
     pub orientation: u8,
@@ -38,9 +28,6 @@ pub struct Anchor {
 
 const ROOT: usize = usize::MAX;
 
-/// Cheap FxHash-style hasher for the packed BFS state key.
-/// `bitboard-engine` is zero-dependency on purpose, so this is inlined
-/// rather than pulling in `rustc-hash`.
 #[derive(Default)]
 struct FxHasher(u64);
 
@@ -67,8 +54,6 @@ impl Hasher for FxHasher {
 
 type StateSet = HashSet<u32, BuildHasherDefault<FxHasher>>;
 
-/// Pack the BFS state into one `u32`:
-/// orientation(5) | x+2(4) | y(5) | fall_timer(7) | edge_mask(5).
 #[inline]
 fn pack_state(orientation: u8, x: i8, y: i8, fall_timer: u8, edge: u8) -> u32 {
     (orientation as u32 & 0x1F)
@@ -82,9 +67,9 @@ fn pack_state(orientation: u8, x: i8, y: i8, fall_timer: u8, edge: u8) -> u32 {
 struct BfsNode {
     anchor: Anchor,
     parent: usize,
-    /// BFS depth (frames consumed to reach this node); root is 0.
+
     depth: u32,
-    /// Frame that produced this node from `parent` (`None` only for the root).
+
     frame_in: Option<Frame>,
 }
 
@@ -102,15 +87,15 @@ fn reconstruct(nodes: &[BfsNode], mut idx: usize, tail: Frame) -> Walk {
     rev_frames.reverse();
     path.reverse();
 
+    if !rev_frames.is_empty() {
+        rev_frames.remove(0);
+    }
+    rev_frames.push(Frame::IDLE);
+
     let mut expected = Vec::with_capacity(path.len());
     for s in 0..path.len() {
-        let exp_y = nodes[path[s]].anchor.y;
-        let (exp_ori, exp_x) = if s == 0 {
-            (nodes[path[0]].anchor.orientation, nodes[path[0]].anchor.x)
-        } else {
-            (nodes[path[s - 1]].anchor.orientation, nodes[path[s - 1]].anchor.x)
-        };
-        expected.push((exp_ori, exp_x, exp_y));
+        let a = &nodes[path[s]].anchor;
+        expected.push((a.orientation, a.x, a.y));
     }
 
     Walk {
@@ -119,7 +104,95 @@ fn reconstruct(nodes: &[BfsNode], mut idx: usize, tail: Frame) -> Walk {
     }
 }
 
-/// Enumerate every reachable landing with its frame-exact walk.
+pub fn simulate_direct_walk(
+    level: u8,
+    board: &BitBoard,
+    anchor: Anchor,
+    target_ori: u8,
+    target_x: i8,
+    target_y: i8,
+    max_frames: u32,
+) -> Option<Walk> {
+    if !valid_position(board, anchor.orientation, anchor.x, anchor.y) {
+        return None;
+    }
+
+    let mut cur_ori = anchor.orientation;
+    let mut cur_x = anchor.x;
+    let mut cur_y = anchor.y;
+    let mut cur_ft = anchor.fall_timer;
+    let mut cur_das = 0u8;
+
+    let mut frames = Vec::with_capacity(32);
+    let mut expected = Vec::with_capacity(32);
+
+    let mut scheduled_tap = false;
+    let mut executing_input = Frame::IDLE;
+
+    for _frame_idx in 0..max_frames {
+        expected.push((cur_ori, cur_x, cur_y));
+
+        let f_schedule = if scheduled_tap {
+            scheduled_tap = false;
+            Frame::IDLE
+        } else if cur_ori != target_ori || cur_x != target_x {
+            let (rot_count, is_b) = crate::reachability::rot_taps(cur_ori, target_ori);
+            let need_rot = rot_count > 0;
+            let btn_a = need_rot && !is_b;
+            let btn_b = need_rot && is_b;
+
+            let need_left = cur_x > target_x;
+            let need_right = cur_x < target_x;
+
+            scheduled_tap = true;
+            Frame {
+                left: need_left,
+                right: need_right,
+                a: btn_a,
+                b: btn_b,
+                down: false,
+            }
+        } else {
+            Frame::IDLE
+        };
+
+        frames.push(f_schedule);
+
+        let outcome = step_piece(
+            level,
+            board,
+            cur_ori,
+            cur_x,
+            cur_y,
+            cur_das,
+            cur_ft,
+            executing_input.into(),
+        );
+
+        executing_input = f_schedule;
+
+        match outcome {
+            StepOutcome::Invalid => return None,
+            StepOutcome::Locked(o, x, y) => {
+                if (o, x, y) == (target_ori, target_x, target_y) {
+                    return Some(Walk { frames, expected });
+                } else {
+                    return None;
+                }
+            }
+            StepOutcome::Falling(o, x, y, das, ft) => {
+                cur_ori = o;
+                cur_x = x;
+                cur_y = y;
+                cur_das = das;
+                cur_ft = ft;
+            }
+        }
+    }
+
+    None
+}
+
 pub fn plan_walks(
     level: u8,
     board: &BitBoard,
@@ -127,13 +200,53 @@ pub fn plan_walks(
     anchor: Anchor,
     max_frames: u32,
 ) -> Vec<Placement> {
-    bfs(level, board, piece, anchor, max_frames, None)
+    let mut results: Vec<Placement> = Vec::with_capacity(36);
+    let mut landings: [[(i8, i8); 4]; 40] = [[(0, 0); 4]; 40];
+    let mut landings_len = 0usize;
+    let orientations = match pieces::orientations_for(piece) {
+        Some(o) => o,
+        None => return results,
+    };
+
+    for &ori in orientations {
+        let Some(cells) = pieces::cells(ori) else {
+            continue;
+        };
+        let min_dx = cells.iter().map(|c| c.0).min().unwrap_or(0);
+        let max_dx = cells.iter().map(|c| c.0).max().unwrap_or(0);
+        for x in (-min_dx)..=(9 - max_dx) {
+            let Some(y) = board.landing(&cells, x) else {
+                continue;
+            };
+            if let Some(walk) = simulate_direct_walk(level, board, anchor, ori, x, y, max_frames) {
+                let mut locked_cells = cells.map(|(dx, dy)| (x + dx, y + dy));
+                locked_cells.sort_unstable();
+                if !landings[..landings_len].contains(&locked_cells) {
+                    if landings_len < landings.len() {
+                        landings[landings_len] = locked_cells;
+                        landings_len += 1;
+                    }
+                    let (resulting_board, lines_cleared) = board.place(&cells, x, y);
+                    results.push(Placement {
+                        orientation: ori,
+                        x,
+                        y,
+                        lines_cleared,
+                        resulting_board,
+                        walk,
+                    });
+                }
+            }
+        }
+    }
+
+    if results.is_empty() {
+        bfs(level, board, piece, anchor, max_frames, None)
+    } else {
+        results
+    }
 }
 
-/// Find the frame-exact walk to a single target landing `(orientation, x, y)`.
-///
-/// Early-exits the moment the target locks, instead of enumerating every
-/// landing. `None` when the exact physics cannot reach the target.
 pub fn plan_walk_to(
     level: u8,
     board: &BitBoard,
@@ -142,6 +255,11 @@ pub fn plan_walk_to(
     max_frames: u32,
     target: (u8, i8, i8),
 ) -> Option<Walk> {
+    if let Some(walk) = simulate_direct_walk(
+        level, board, anchor, target.0, target.1, target.2, max_frames,
+    ) {
+        return Some(walk);
+    }
     bfs(level, board, piece, anchor, max_frames, Some(target))
         .into_iter()
         .next()
@@ -197,21 +315,23 @@ fn bfs(
 
         let prev = node.frame_in.unwrap_or(Frame::IDLE);
 
-        // Candidate frames: idle, single-button presses, and the combined
-        // rotate+shift press the ROM resolves in one frame.
-        let candidates = [
-            (false, false, false, false, false),
-            (true, false, false, false, false),
-            (false, true, false, false, false),
-            (false, false, true, false, false),
-            (false, false, false, true, false),
-            (true, false, true, false, false),
-            (true, false, false, true, false),
-            (false, true, true, false, false),
-            (false, true, false, true, false),
-        ];
+        let candidates: &[(bool, bool, bool, bool, bool)] = if node.depth == 0 {
+            &[(false, false, false, false, false)]
+        } else {
+            &[
+                (false, false, false, false, false),
+                (true, false, true, false, false),
+                (true, false, false, true, false),
+                (false, true, true, false, false),
+                (false, true, false, true, false),
+                (true, false, false, false, false),
+                (false, true, false, false, false),
+                (false, false, true, false, false),
+                (false, false, false, true, false),
+            ]
+        };
 
-        for &(left, right, a, b, down) in &candidates {
+        for &(left, right, a, b, down) in candidates {
             let frame = Frame {
                 left,
                 right,
@@ -308,7 +428,6 @@ fn edge_mask(f: Frame) -> u8 {
         | ((f.down as u8) << 4)
 }
 
-/// The reach anchor for a piece that just spawned: orientation, x=5, y=0.
 pub fn spawn_anchor(piece: u8) -> Anchor {
     Anchor {
         orientation: piece,
@@ -318,8 +437,6 @@ pub fn spawn_anchor(piece: u8) -> Anchor {
     }
 }
 
-/// Convenience: the best-known landing row when the piece falls from spawn
-/// with no input. Used to bound the BFS depth.
 pub fn fall_frames(level: u8, from_y: i8, to_y: i8) -> u32 {
     let rows = (to_y - from_y).max(0) as u32;
     rows * frames_per_row(level) as u32

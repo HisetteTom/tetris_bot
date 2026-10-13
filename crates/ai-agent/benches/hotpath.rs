@@ -1,8 +1,6 @@
-//! Micro-benchmarks for placement hot path (MLP, features, prior, lookahead).
-
 use std::hint::black_box;
 
-use ai_agent::{EvaluationMLP, FeatureExtractor, FitnessEvaluator, HandPrior};
+use ai_agent::{EvaluationMLP, FeatureExtractor, FitnessEvaluator};
 use bitboard_engine::BitBoard;
 use criterion::{criterion_group, criterion_main, Criterion};
 
@@ -26,10 +24,6 @@ fn bench_hotpath(c: &mut Criterion) {
         b.iter(|| black_box(model.forward(black_box(&feats))))
     });
 
-    c.bench_function("hand_prior", |b| {
-        b.iter(|| black_box(HandPrior::evaluate(black_box(&board), 2, 19)))
-    });
-
     c.bench_function("feature_extract", |b| {
         b.iter(|| {
             black_box(FeatureExtractor::extract(
@@ -43,9 +37,7 @@ fn bench_hotpath(c: &mut Criterion) {
         })
     });
 
-    c.bench_function("board_stats", |b| {
-        b.iter(|| black_box(board.stats()))
-    });
+    c.bench_function("board_stats", |b| b.iter(|| black_box(board.stats())));
 
     c.bench_function("best_next_score", |b| {
         b.iter(|| {
@@ -58,17 +50,23 @@ fn bench_hotpath(c: &mut Criterion) {
         })
     });
 
-    // Desktop-like decision: kinematic candidates + direct neural 2-ply (no BFS walk).
     c.bench_function("desktop_choose_like", |b| {
         b.iter(|| {
             let mut best = f32::NEG_INFINITY;
             let mut cands: Vec<(BitBoard, u8)> = Vec::with_capacity(36);
-            for &ori in &[0x02u8, 0x03, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x11, 0x12, 0x13, 0x14, 0x15] {
-                let Some(cells) = bitboard_engine::pieces::cells(ori) else { continue };
+            for &ori in &[
+                0x02u8, 0x03, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x11,
+                0x12, 0x13, 0x14, 0x15,
+            ] {
+                let Some(cells) = bitboard_engine::pieces::cells(ori) else {
+                    continue;
+                };
                 let min_dx = cells.iter().map(|c| c.0).min().unwrap_or(0);
                 let max_dx = cells.iter().map(|c| c.0).max().unwrap_or(0);
                 for x in (-min_dx)..=(9 - max_dx) {
-                    let Some(y) = board.landing(&cells, x) else { continue };
+                    let Some(y) = board.landing(&cells, x) else {
+                        continue;
+                    };
                     let (rb, lines) = board.place(&cells, x, y);
                     cands.push((rb, lines));
                 }
@@ -86,7 +84,6 @@ fn bench_hotpath(c: &mut Criterion) {
         })
     });
 
-    // Frame-exact walk generation (validate / ROM parity path).
     c.bench_function("plan_walks_l30", |b| {
         use bitboard_engine::walk::{plan_walks, spawn_anchor};
         b.iter(|| {

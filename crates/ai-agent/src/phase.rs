@@ -1,8 +1,5 @@
-//! Phase-level latency instrumentation for placement decisions.
-
 use serde::Serialize;
 
-/// Microseconds spent in each stage of one placement decision.
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
 pub struct PhaseUs {
     pub enumerate_us: u64,

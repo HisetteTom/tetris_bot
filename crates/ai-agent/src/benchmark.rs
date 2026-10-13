@@ -1,11 +1,3 @@
-//! Deterministic level-19/29/30 benchmark with placement diagnostics (T01).
-//!
-//! Every reported run is reproducible: fixed held-out seeds, fixed piece cap,
-//! and per-placement telemetry covering the planned placement, the placement
-//! the walk actually locked, reachability decision, and the top-out cause.
-//! The report separates *cap reached* (still alive at `max_pieces`) from
-//! *game over* so a simulator cap can never masquerade as survival.
-
 use bitboard_engine::board::BitBoard;
 use bitboard_engine::pieces::SPAWN_TABLE;
 use bitboard_engine::prng::NesRng;
@@ -17,27 +9,22 @@ use crate::fitness::FitnessEvaluator;
 use crate::model::EvaluationMLP;
 use crate::phase::PhaseUs;
 
-/// Spawn orientation ID of the I-piece (last entry of `SPAWN_TABLE`).
 pub const I_PIECE_ID: u8 = SPAWN_TABLE[6];
 
-/// Default window used to measure I-piece drought (spawns).
 pub const DROUGHT_WINDOW: usize = 120;
 
-/// Longest gap (in spawns) between I-pieces within a window of `window` picks
-/// starting from `seed`. Returns 0 when no I appears at all (the whole window
-/// is one drought).
 pub fn max_i_drought(seed: u16, window: usize) -> usize {
     let mut rng = NesRng::new(seed);
     let mut last_i: Option<usize> = None;
     let mut max_gap = 0usize;
     for i in 0..window {
-        if rng.next_tetromino() == I_PIECE_ID {
+        if rng.next_tetromino_seeded() == I_PIECE_ID {
             let gap = last_i.map(|prev| i - prev).unwrap_or(i + 1);
             max_gap = max_gap.max(gap);
             last_i = Some(i);
         }
     }
-    // Trailing drought after the last I, up to the end of the window.
+
     if let Some(prev) = last_i {
         max_gap = max_gap.max(window - prev);
     } else {
@@ -46,8 +33,6 @@ pub fn max_i_drought(seed: u16, window: usize) -> usize {
     max_gap
 }
 
-/// Pick `count` seeds whose piece streams have the largest I-piece droughts,
-/// scanning candidate seeds derived from `base` so the set is deterministic.
 pub fn drought_seeds(count: usize, window: usize) -> Vec<u16> {
     let mut scored: Vec<(u16, usize)> = (0..4096u32)
         .map(|k| {
@@ -55,12 +40,11 @@ pub fn drought_seeds(count: usize, window: usize) -> Vec<u16> {
             (seed, max_i_drought(seed, window))
         })
         .collect();
-    // Prefer higher drought; break ties by seed for determinism.
+
     scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     scored.into_iter().take(count).map(|(s, _)| s).collect()
 }
 
-/// One placement decision with its planned and actual outcome.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct PlacementRecord {
     pub piece_index: u32,
@@ -82,17 +66,15 @@ pub struct PlacementRecord {
     pub planned_matches_actual: bool,
 }
 
-/// Why a run ended. `PieceCap` is not a death: the policy was still placing
-/// pieces when the cap cut the rollout.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TopOutCause {
     PieceCap,
+    LevelCap,
     NoLegalMoves,
     SpawnCollision,
 }
 
-/// Aggregate result for one seed.
 #[derive(Debug, Clone, Serialize)]
 pub struct SeedResult {
     pub seed: u16,
@@ -107,12 +89,11 @@ pub struct SeedResult {
     pub phase: PhaseUs,
     pub top_out: TopOutCause,
     pub placement_mismatches: usize,
-    /// Placements where the kinematic winner had no exact walk (fast-walk only).
+
     pub fallbacks: usize,
     pub placements: Vec<PlacementRecord>,
 }
 
-/// Cross-seed summary with median and worst case, per T01 acceptance.
 #[derive(Debug, Clone, Serialize)]
 pub struct BenchmarkReport {
     pub start_level: u8,
@@ -127,7 +108,7 @@ pub struct BenchmarkReport {
     pub worst_score: u32,
     pub avg_placement_latency_us: f64,
     pub median_placement_latency_us: f64,
-    /// Average per-placement phase breakdown (µs).
+
     pub avg_phases: PhaseUs,
     pub total_mismatches: usize,
     pub total_fallbacks: usize,
@@ -136,10 +117,11 @@ pub struct BenchmarkReport {
 
 pub struct Benchmark {
     pub max_pieces_cap: u32,
-    /// Keep every placement record (verbose) or only mismatches (default).
+
+    pub stop_level: Option<u8>,
+
     pub keep_all_placements: bool,
-    /// Kinematic enumerate + frame-exact walk for the winner only (Tier 1).
-    /// `false` = full BFS enumeration for every landing (parity-exact default).
+
     pub fast_walk: bool,
 }
 
@@ -158,23 +140,24 @@ impl Benchmark {
     pub fn new(max_pieces_cap: u32) -> Self {
         Self {
             max_pieces_cap,
+            stop_level: None,
             keep_all_placements: false,
             fast_walk: false,
         }
     }
 
-    /// Enable the fast-walk path: score kinematically, then plan the exact walk
-    /// only for the chosen placement. Falls back to full enumeration when the
-    /// winner is not physically executable.
+    #[must_use]
+    pub fn with_stop_level(mut self, stop_level: Option<u8>) -> Self {
+        self.stop_level = stop_level;
+        self
+    }
+
     #[must_use]
     pub fn with_fast_walk(mut self, on: bool) -> Self {
         self.fast_walk = on;
         self
     }
 
-    /// Score all legal candidate landings directly with EvaluationMLP + 2-ply
-    /// lookahead. Returns the best candidate's index and folds scoring time into
-    /// `local`.
     fn select_best(
         moves: &[MoveCandidate],
         board: &BitBoard,
@@ -216,10 +199,10 @@ impl Benchmark {
         best_idx
     }
 
-    /// Run one model over `seeds` at `start_level` and summarize.
     pub fn run(&self, model: &EvaluationMLP, start_level: u8, seeds: &[u16]) -> BenchmarkReport {
+        use rayon::prelude::*;
         let per_seed: Vec<SeedResult> = seeds
-            .iter()
+            .par_iter()
             .map(|&seed| self.run_seed(model, start_level, seed))
             .collect();
         self.summarize(start_level, seeds, per_seed)
@@ -261,12 +244,8 @@ impl Benchmark {
         }
     }
 
-    /// Play a single game, recording planned-vs-actual for every placement.
-    ///
-    /// The walk replay is the source of truth for the *actual* lock: the same
-    /// frame-exact `Walk` the desktop driver replays against the live ROM.
     fn rollout(&self, model: &EvaluationMLP, start_level: u8, seed: u16) -> Rollout {
-        let mut sim = GameSimulator::new(start_level, seed);
+        let mut sim = GameSimulator::new(start_level, seed).with_stop_level(self.stop_level);
         let mut records = Vec::new();
         let mut mismatches = 0usize;
         let mut top_out = TopOutCause::PieceCap;
@@ -287,7 +266,6 @@ impl Benchmark {
             let mut local = PhaseUs::default();
 
             let chosen: MoveCandidate = if self.fast_walk {
-                // Cheap kinematic enumeration for scoring; frame-exact walk only for the winner.
                 let t_fast = std::time::Instant::now();
                 let fast = sim.fast_legal_moves();
                 local.enumerate_us += t_fast.elapsed().as_micros() as u64;
@@ -305,8 +283,6 @@ impl Benchmark {
                 match planned {
                     Some(m) => m,
                     None => {
-                        // Kinematic winner has no exact walk: fall back to the full
-                        // frame-exact enumeration for just this placement.
                         fallbacks += 1;
                         let t_full = std::time::Instant::now();
                         let full = sim.legal_moves();
@@ -386,7 +362,14 @@ impl Benchmark {
         }
 
         if sim.game_over && top_out == TopOutCause::PieceCap {
-            top_out = TopOutCause::SpawnCollision;
+            if self
+                .stop_level
+                .is_some_and(|stop_lvl| sim.level >= stop_lvl)
+            {
+                top_out = TopOutCause::LevelCap;
+            } else {
+                top_out = TopOutCause::SpawnCollision;
+            }
         }
         let latency_total_us = t0.elapsed().as_micros() as u64;
 
@@ -469,12 +452,10 @@ impl Benchmark {
     }
 }
 
-/// Standardized 10 fixed held-out seeds reserved exclusively for benchmark reporting and validation.
 pub const HELD_OUT_SEEDS: [u16; 10] = [
     0x9C40, 0xB21D, 0x51AB, 0xE077, 0x3F2A, 0x7C81, 0x4093, 0x6E15, 0xD0A2, 0x28F6,
 ];
 
-/// Returns the 10 fixed held-out seeds reserved exclusively for benchmark validation.
 pub fn held_out_seeds() -> [u16; 10] {
     HELD_OUT_SEEDS
 }
@@ -484,10 +465,6 @@ mod tests {
     use super::*;
     use crate::fitness::FitnessConfig;
 
-    /// Fast-walk is a harness, not the default: this asserts only the invariant
-    /// that every walk it plans replays to the predicted lock. It does *not*
-    /// assert decision parity with full-BFS — the A/B showed those differ (see
-    /// docs/perf/PERF.md).
     #[test]
     fn fast_walk_plans_executable_placements() {
         let model = EvaluationMLP::new_seeded(42);
@@ -615,7 +592,7 @@ mod tests {
             mean(&drought_gaps) > mean(&baseline_gaps),
             "drought seeds must have a higher mean I-gap: drought={drought_gaps:?} baseline={baseline_gaps:?}"
         );
-        // Every selected seed must actually exhibit a multi-spawn drought.
+
         for gap in &drought_gaps {
             assert!(*gap >= 8, "selected drought seed gap too small: {gap}");
         }
@@ -623,11 +600,10 @@ mod tests {
 
     #[test]
     fn max_i_drought_counts_gaps_correctly() {
-        // Empty stream: whole window is a drought.
         assert_eq!(max_i_drought(0x0000, 0), 0);
-        // Determinism.
+
         assert_eq!(max_i_drought(0x9C40, 64), max_i_drought(0x9C40, 64));
-        // A seed with at least one I in the window must report a finite gap.
+
         let gap = max_i_drought(0x9C40, DROUGHT_WINDOW);
         assert!(gap >= 1 && gap <= DROUGHT_WINDOW);
     }

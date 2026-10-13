@@ -1,33 +1,29 @@
-//! In-game HUD overlay using the Catppuccin Macchiato color scheme with Peach accent.
-//! Scaled for high visibility with crisp typography, high contrast, and visual meters.
-
 use crate::bot::Plan;
-use crate::pieces;
 use crate::state::RamState;
+use bitboard_engine::pieces;
 use macroquad::prelude::*;
 
 pub mod palette {
     use macroquad::color::Color;
 
-    pub const BASE: Color = Color::new(0.118, 0.125, 0.188, 0.97); // #1e2030 Mantle
-    pub const SURFACE0: Color = Color::new(0.212, 0.227, 0.310, 1.0); // #363a4f
-    pub const SURFACE1: Color = Color::new(0.286, 0.302, 0.392, 1.0); // #494d64
-    pub const TEXT: Color = Color::new(0.850, 0.880, 0.980, 1.0); // #cad3f5 Text
-    pub const SUBTEXT0: Color = Color::new(0.680, 0.710, 0.820, 1.0); // #a5adcb
-    pub const PEACH: Color = Color::new(0.961, 0.663, 0.498, 1.0); // #f5a97f (Accent)
-    pub const TEAL: Color = Color::new(0.545, 0.835, 0.792, 1.0); // #8bd5ca
-    pub const GREEN: Color = Color::new(0.651, 0.855, 0.584, 1.0); // #a6da95
-    pub const RED: Color = Color::new(0.929, 0.529, 0.588, 1.0); // #ed8796
-    pub const YELLOW: Color = Color::new(0.933, 0.831, 0.624, 1.0); // #eed49f
-    pub const BLUE: Color = Color::new(0.541, 0.678, 0.957, 1.0); // #8aadf4
+    pub const BASE: Color = Color::new(0.118, 0.125, 0.188, 0.97);
+    pub const SURFACE0: Color = Color::new(0.212, 0.227, 0.310, 1.0);
+    pub const SURFACE1: Color = Color::new(0.286, 0.302, 0.392, 1.0);
+    pub const TEXT: Color = Color::new(0.850, 0.880, 0.980, 1.0);
+    pub const SUBTEXT0: Color = Color::new(0.680, 0.710, 0.820, 1.0);
+    pub const PEACH: Color = Color::new(0.961, 0.663, 0.498, 1.0);
+    pub const TEAL: Color = Color::new(0.545, 0.835, 0.792, 1.0);
+    pub const GREEN: Color = Color::new(0.651, 0.855, 0.584, 1.0);
+    pub const RED: Color = Color::new(0.929, 0.529, 0.588, 1.0);
+    pub const YELLOW: Color = Color::new(0.933, 0.831, 0.624, 1.0);
+    pub const BLUE: Color = Color::new(0.541, 0.678, 0.957, 1.0);
 }
 
-/// Height of the main RAM-state card; the bot card stacks directly above it.
 const HUD_H: f32 = 370.0;
 
-pub fn render_hud(state: &RamState, visible: bool) {
+pub fn render_hud(state: &RamState, visible: bool, speed: u32) {
     if !visible {
-        render_collapsed_pill();
+        render_collapsed_pill(speed);
         return;
     }
 
@@ -37,26 +33,36 @@ pub fn render_hud(state: &RamState, visible: bool) {
     let x = margin;
     let y = screen_height() - h - margin;
 
-    // Card background with solid backdrop & clean Peach border
     draw_rectangle(x, y, w, h, palette::BASE);
     draw_rectangle_lines(x, y, w, h, 2.0, palette::PEACH);
 
-    // Header bar (pure ASCII text without non-standard glyphs)
     let header_h = 40.0;
     draw_rectangle(x, y, w, header_h, palette::SURFACE0);
     draw_rectangle_lines(x, y, w, header_h, 1.0, palette::SURFACE1);
     draw_text("RAM STATE", x + 16.0, y + 27.0, 22.0, palette::PEACH);
+    let speed_color = if speed > 1 {
+        palette::PEACH
+    } else {
+        palette::SUBTEXT0
+    };
+    draw_text(
+        format!("Speed: {speed}x"),
+        x + 160.0,
+        y + 26.0,
+        18.0,
+        speed_color,
+    );
+    draw_text("[1-9]", x + 258.0, y + 26.0, 14.0, palette::SURFACE1);
     draw_text("[H] Hide", x + w - 85.0, y + 26.0, 17.0, palette::SUBTEXT0);
 
     let content_x = x + 18.0;
     let body_font = 20.0;
     let label_font = 19.0;
 
-    // Row 1: Mode & PlayState
     let r1_y = y + header_h + 28.0;
     draw_text("Mode:", content_x, r1_y, label_font, palette::SUBTEXT0);
     draw_text(
-        &format!("{} ({})", state.mode_name(), state.game_mode),
+        format!("{} ({})", state.mode_name(), state.game_mode),
         content_x + 65.0,
         r1_y,
         body_font,
@@ -71,42 +77,40 @@ pub fn render_hud(state: &RamState, visible: bool) {
         palette::SUBTEXT0,
     );
     draw_text(
-        &format!("{} ({})", state.play_state_name(), state.play_state),
+        format!("{} ({})", state.play_state_name(), state.play_state),
         content_x + 300.0,
         r1_y,
         body_font,
         palette::TEAL,
     );
 
-    // Row 2: Score / Level / Lines
     let r2_y = r1_y + 30.0;
     draw_text(
-        &format!("Score: {:<7}", state.score),
+        format!("Score: {:<7}", state.score),
         content_x,
         r2_y,
         body_font,
         palette::YELLOW,
     );
     draw_text(
-        &format!("Lv: {:<2}", state.level),
+        format!("Lv: {:<2}", state.level),
         content_x + 205.0,
         r2_y,
         body_font,
         palette::PEACH,
     );
     draw_text(
-        &format!("Lines: {}", state.lines),
+        format!("Lines: {}", state.lines),
         content_x + 305.0,
         r2_y,
         body_font,
         palette::YELLOW,
     );
 
-    // Row 3: Current Piece & Next Piece
     let r3_y = r2_y + 30.0;
     draw_text("Piece:", content_x, r3_y, label_font, palette::SUBTEXT0);
     draw_text(
-        &format!(
+        format!(
             "{} (#{})",
             state.current_piece_name(),
             state.current_piece_id
@@ -117,7 +121,7 @@ pub fn render_hud(state: &RamState, visible: bool) {
         palette::BLUE,
     );
     draw_text(
-        &format!("@ ({}, {})", state.piece_x, state.piece_y),
+        format!("@ ({}, {})", state.piece_x, state.piece_y),
         content_x + 160.0,
         r3_y,
         body_font,
@@ -139,17 +143,15 @@ pub fn render_hud(state: &RamState, visible: bool) {
         palette::PEACH,
     );
 
-    // Row 4: DAS & Drop
     let r4_y = r3_y + 30.0;
     draw_text(
-        &format!("DAS: {:>2}/16", state.das_x),
+        format!("DAS: {:>2}/16", state.das_x),
         content_x,
         r4_y,
         body_font,
         palette::TEXT,
     );
 
-    // Graphical DAS progress bar
     let das_bar_x = content_x + 120.0;
     let das_bar_y = r4_y - 15.0;
     let das_bar_w = 120.0;
@@ -187,18 +189,17 @@ pub fn render_hud(state: &RamState, visible: bool) {
 
     draw_text("|", content_x + 255.0, r4_y, label_font, palette::SURFACE1);
     draw_text(
-        &format!("Drop: {}/{}", state.fall_timer, state.drop_speed),
+        format!("Drop: {}/{}", state.fall_timer, state.drop_speed),
         content_x + 275.0,
         r4_y,
         body_font,
         palette::SUBTEXT0,
     );
 
-    // Row 5: Board Heuristics
     let r5_y = r4_y + 30.0;
     draw_text("Height:", content_x, r5_y, label_font, palette::SUBTEXT0);
     draw_text(
-        &format!("{}", state.max_height),
+        format!("{}", state.max_height),
         content_x + 75.0,
         r5_y,
         body_font,
@@ -218,7 +219,7 @@ pub fn render_hud(state: &RamState, visible: bool) {
         palette::GREEN
     };
     draw_text(
-        &format!("{}", state.holes),
+        format!("{}", state.holes),
         content_x + 195.0,
         r5_y,
         body_font,
@@ -233,14 +234,13 @@ pub fn render_hud(state: &RamState, visible: bool) {
         palette::SUBTEXT0,
     );
     draw_text(
-        &format!("{}", state.occupied_count),
+        format!("{}", state.occupied_count),
         content_x + 335.0,
         r5_y,
         body_font,
         palette::TEXT,
     );
 
-    // Row 6: Column Heights Bar Chart
     let chart_label_y = r5_y + 26.0;
     draw_text(
         "Playfield Columns (0-9):",
@@ -257,7 +257,6 @@ pub fn render_hud(state: &RamState, visible: bool) {
     let gap = 5.0;
     let col_w = (chart_w - 9.0 * gap) / 10.0;
 
-    // Chart frame
     draw_rectangle(
         chart_x - 3.0,
         chart_y - 2.0,
@@ -277,10 +276,8 @@ pub fn render_hud(state: &RamState, visible: bool) {
     for (col, &height) in state.col_heights.iter().enumerate() {
         let bx = chart_x + (col as f32) * (col_w + gap);
 
-        // Column slot background
         draw_rectangle(bx, chart_y, col_w, max_bar_h, palette::SURFACE1);
 
-        // Bar fill
         let bar_h = (height as f32 / 20.0 * max_bar_h).max(if height > 0 { 4.0 } else { 0.0 });
         let by = chart_y + max_bar_h - bar_h;
 
@@ -295,7 +292,6 @@ pub fn render_hud(state: &RamState, visible: bool) {
             draw_rectangle(bx, by, col_w, bar_h, col_color);
         }
 
-        // Height digit indicator on/above slot
         if height > 0 {
             let digit_str = format!("{height}");
             let text_offset_x = if height >= 10 { 6.0 } else { 12.0 };
@@ -309,7 +305,6 @@ pub fn render_hud(state: &RamState, visible: bool) {
         }
     }
 
-    // Next-piece preview: the shape itself, not just the row-3 name.
     let next_y = chart_y + max_bar_h + 18.0;
     draw_text(
         "NEXT",
@@ -321,13 +316,11 @@ pub fn render_hud(state: &RamState, visible: bool) {
     draw_piece_view(content_x + 72.0, next_y, 15.0, state.next_piece_id);
 }
 
-/// Draw a tetromino's four cells as a mini block preview, top-left at `(x, y)`.
-/// `id` is an orientation id, matching `nextPiece` / `currentPiece` in RAM.
 fn draw_piece_view(x: f32, y: f32, cell: f32, id: u8) {
     let Some(cells) = pieces::cells(id) else {
         return;
     };
-    // Normalise to the min corner so every piece sits in the same 4x4 box.
+
     let (min_x, min_y) = cells
         .iter()
         .fold((i8::MAX, i8::MAX), |(mx, my), c| (mx.min(c.0), my.min(c.1)));
@@ -338,8 +331,6 @@ fn draw_piece_view(x: f32, y: f32, cell: f32, id: u8) {
     }
 }
 
-/// Bot telemetry card: same width and styling as the RAM-state card, stacked
-/// directly above it. Always drawn; `active` is the current input mode.
 pub fn render_bot_hud(active: bool, plan: Option<Plan>, step: &str) {
     let w = 460.0;
     let h = 150.0;
@@ -366,7 +357,6 @@ pub fn render_bot_hud(active: bool, plan: Option<Plan>, step: &str) {
     let body_font = 20.0;
     let label_font = 19.0;
 
-    // Row 1: what the bot is doing right now.
     let r1 = y + header_h + 26.0;
     draw_text("Step:", content_x, r1, label_font, palette::SUBTEXT0);
     draw_text(step, content_x + 62.0, r1, body_font, palette::TEAL);
@@ -382,18 +372,17 @@ pub fn render_bot_hud(active: bool, plan: Option<Plan>, step: &str) {
                 palette::SUBTEXT0,
             );
             draw_text(
-                &format!("{} #{} @ x={}", p.piece, p.orientation, p.x),
+                format!("{} #{} @ x={}", p.piece, p.orientation, p.x),
                 content_x + 288.0,
                 r1,
                 body_font,
                 palette::BLUE,
             );
 
-            // Row 2: the planner's verdict.
             let r2 = r1 + 30.0;
             draw_text("Score:", content_x, r2, label_font, palette::SUBTEXT0);
             draw_text(
-                &format!("{:.2}", p.score),
+                format!("{:.2}", p.score),
                 content_x + 72.0,
                 r2,
                 body_font,
@@ -413,7 +402,7 @@ pub fn render_bot_hud(active: bool, plan: Option<Plan>, step: &str) {
                 palette::TEXT
             };
             draw_text(
-                &format!("{}", p.lines),
+                format!("{}", p.lines),
                 content_x + 288.0,
                 r2,
                 body_font,
@@ -432,14 +421,46 @@ pub fn render_bot_hud(active: bool, plan: Option<Plan>, step: &str) {
     }
 }
 
-fn render_collapsed_pill() {
+fn render_collapsed_pill(speed: u32) {
     let margin = 18.0;
-    let pill_w = 110.0;
+    let pill_w = if speed > 1 { 152.0 } else { 110.0 };
     let pill_h = 34.0;
     let x = margin;
     let y = screen_height() - pill_h - margin;
 
     draw_rectangle(x, y, pill_w, pill_h, palette::BASE);
     draw_rectangle_lines(x, y, pill_w, pill_h, 1.5, palette::PEACH);
-    draw_text("[H] HUD", x + 16.0, y + 23.0, 18.0, palette::PEACH);
+    if speed > 1 {
+        draw_text(
+            format!("[H] HUD ({speed}x)"),
+            x + 12.0,
+            y + 23.0,
+            18.0,
+            palette::PEACH,
+        );
+    } else {
+        draw_text("[H] HUD", x + 16.0, y + 23.0, 18.0, palette::PEACH);
+    }
+}
+
+pub fn render_speed_badge(speed: u32) {
+    if speed <= 1 {
+        return;
+    }
+    let margin = 18.0;
+    let pill_w = 145.0;
+    let pill_h = 34.0;
+    let x = margin;
+    let y = margin;
+
+    draw_rectangle(x, y, pill_w, pill_h, palette::BASE);
+    draw_rectangle_lines(x, y, pill_w, pill_h, 1.5, palette::PEACH);
+    draw_text(
+        format!("SPEED: {speed}x"),
+        x + 14.0,
+        y + 23.0,
+        18.0,
+        palette::PEACH,
+    );
+    draw_text("[1-9]", x + 104.0, y + 23.0, 14.0, palette::SUBTEXT0);
 }

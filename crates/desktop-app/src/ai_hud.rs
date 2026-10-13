@@ -1,5 +1,3 @@
-//! Right-hand Neural AI Telemetry HUD styled in Catppuccin Macchiato with Peach accent.
-
 use crate::bot::Plan;
 use crate::hud::palette;
 use ai_agent::PhaseUs;
@@ -11,7 +9,7 @@ pub struct AiTelemetry {
     pub model_name: String,
     pub generation: usize,
     pub candidates_count: usize,
-    pub top_candidates: Vec<(i8, u8, f32)>, // (x, orientation, score)
+    pub top_candidates: Vec<(i8, u8, f32)>,
     pub chosen_x: i8,
     pub chosen_orientation: u8,
     pub chosen_score: f32,
@@ -32,11 +30,9 @@ pub fn render_ai_hud(telemetry: &AiTelemetry, bot_plan: Option<Plan>, visible: b
     let x = screen_width() - w - margin;
     let y = screen_height() - h - margin;
 
-    // Outer card background
     draw_rectangle(x, y, w, h, palette::BASE);
     draw_rectangle_lines(x, y, w, h, 2.0, palette::PEACH);
 
-    // Header bar
     let header_h = 40.0;
     draw_rectangle(x, y, w, header_h, palette::SURFACE0);
     draw_rectangle_lines(x, y, w, header_h, 1.0, palette::SURFACE1);
@@ -47,7 +43,6 @@ pub fn render_ai_hud(telemetry: &AiTelemetry, bot_plan: Option<Plan>, visible: b
     let label_font = 19.0;
     let body_font = 20.0;
 
-    // Row 1: Active Model & Driver
     let r1_y = y + header_h + 28.0;
     draw_text("Model:", content_x, r1_y, label_font, palette::SUBTEXT0);
     draw_text(
@@ -79,7 +74,6 @@ pub fn render_ai_hud(telemetry: &AiTelemetry, bot_plan: Option<Plan>, visible: b
         driver_color,
     );
 
-    // Row 2: Active Move Decision
     let r2_y = r1_y + 32.0;
     draw_text("AI Choice:", content_x, r2_y, label_font, palette::SUBTEXT0);
     let choice_str = if telemetry.candidates_count > 0 {
@@ -107,28 +101,26 @@ pub fn render_ai_hud(telemetry: &AiTelemetry, bot_plan: Option<Plan>, visible: b
         palette::GREEN,
     );
 
-    // Row 3: Inference Telemetry
     let r3_y = r2_y + 30.0;
     draw_text(
-        &format!("Scored: {} landings", telemetry.candidates_count),
+        format!("Scored: {} landings", telemetry.candidates_count),
         content_x,
         r3_y,
         label_font,
         palette::SUBTEXT0,
     );
     draw_text(
-        &format!("Latency: {} µs", telemetry.latency_us),
+        format!("Latency: {} µs", telemetry.latency_us),
         content_x + 230.0,
         r3_y,
         label_font,
         palette::BLUE,
     );
 
-    // Row 3b: Phase breakdown (desktop latency budgeting)
     let r3b_y = r3_y + 24.0;
     let p = &telemetry.phases;
     draw_text(
-        &format!(
+        format!(
             "enum {} · prior {} · feat {}",
             p.enumerate_us, p.prior_us, p.extract_us
         ),
@@ -138,14 +130,13 @@ pub fn render_ai_hud(telemetry: &AiTelemetry, bot_plan: Option<Plan>, visible: b
         palette::SUBTEXT0,
     );
     draw_text(
-        &format!("mlp {} · look {} µs", p.forward_us, p.lookahead_us),
+        format!("mlp {} · look {} µs", p.forward_us, p.lookahead_us),
         content_x + 250.0,
         r3b_y,
         16.0,
         palette::SUBTEXT0,
     );
 
-    // Divider
     let div_y = r3b_y + 14.0;
     draw_line(
         content_x,
@@ -156,7 +147,6 @@ pub fn render_ai_hud(telemetry: &AiTelemetry, bot_plan: Option<Plan>, visible: b
         palette::SURFACE1,
     );
 
-    // Section: Top Evaluated Landings
     let r4_y = div_y + 22.0;
     draw_text(
         "TOP CANDIDATE RANKINGS:",
@@ -186,7 +176,6 @@ pub fn render_ai_hud(telemetry: &AiTelemetry, bot_plan: Option<Plan>, visible: b
         row_y += 24.0;
     }
 
-    // Section: Bot Comparison
     let div2_y = row_y + 6.0;
     draw_line(
         content_x,

@@ -1,10 +1,3 @@
-//! T04 RNG parity golden trace against the TetrisGYM ROM (`TetrisGYM/src/playstate/spawnnext.asm`).
-//!
-//! The ROM's `pickRandomTetrimino` is executed in real play and its piece picks
-//! are compared frame-by-frame against `bitboard_engine::NesRng`. The picker
-//! reads `rng_seed` as of the last NMI before the spawn, plus `spawnCount` and
-//! `spawnID`, so the simulation is fed exactly those values.
-
 use bitboard_engine::pieces::SPAWN_TABLE;
 use bitboard_engine::NesRng;
 use nescore::{Button, Cartridge, Nes};
@@ -44,7 +37,6 @@ fn press(nes: &mut Nes, button: fn() -> Button) {
     }
 }
 
-/// Boot -> GYM menu -> level select -> play (classic Tetris, level 8).
 fn enter_play(rom: &str) -> Nes {
     let mut nes = boot(rom);
     for _ in 0..180 {
@@ -70,17 +62,12 @@ fn column_height(nes: &Nes, col: u8) -> u8 {
     0
 }
 
-/// Column with the lowest stack, to keep the playfield flat and the game alive.
 fn lowest_column(nes: &Nes) -> i8 {
     (0..10u8)
         .min_by_key(|&col| column_height(nes, col))
         .unwrap_or(5) as i8
 }
 
-/// One frame of play. Steers the active piece toward `target_x` (horizontal
-/// input is ignored by the ROM while Down is held, so steering and soft-drop
-/// are mutually exclusive), then soft-drops for the rest of the piece.
-/// Returns `(seed_as_of_last_nmi, spawn_count, spawn_id, picked_this_frame)`.
 fn frame_step(nes: &mut Nes, target_x: i8, piece_frame: u32) -> (u16, u8, u8, bool) {
     let playing = (4..=6).contains(&nes.read_cpu_ram(GAME_MODE));
     let active = nes.read_cpu_ram(PLAY_STATE) == 1 && playing;
@@ -176,10 +163,6 @@ fn rom_picker_matches_nes_rng_golden_trace() {
     std::hint::black_box(nes);
 }
 
-/// Captured from real play against `TetrisGYM/tetris.nes`:
-/// `(rng_seed at the last NMI before the pick, spawnCount, spawnID, picked piece ID)`.
-/// Covers normal picks, invalid-index (== 7) rerolls and duplicate prevention;
-/// `spawnCount` wraps 0xFF -> 0x00 across pick 255 in long play.
 const GOLDEN_TRACE: [(u16, u8, u8, u8); 20] = [
     (0x3bf9, 2, 0x0e, 0x12),
     (0x5fa3, 3, 0x12, 0x0a),

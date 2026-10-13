@@ -10,6 +10,7 @@ resolver = "2"
 # debug-build nescore runs at ~20fps and triples suite time.
 [profile.dev.package.nescore]
 opt-level = 3
+overflow-checks = false
 
 [profile.release]
 opt-level = 3

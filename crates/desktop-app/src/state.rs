@@ -1,22 +1,20 @@
-//! State extraction from NES CPU RAM.
-
 use nescore::Nes;
 
-pub const ADDR_BIN_SCORE: u16 = 0x0008; // 4 bytes binary LE
-pub const ADDR_SCORE_BCD: u16 = 0x000C; // 4 bytes BCD
+pub const ADDR_BIN_SCORE: u16 = 0x0008;
+pub const ADDR_SCORE_BCD: u16 = 0x000C;
 pub const ADDR_TETRIMINO_X: u16 = 0x0040;
 pub const ADDR_TETRIMINO_Y: u16 = 0x0041;
 pub const ADDR_CURRENT_PIECE: u16 = 0x0042;
 pub const ADDR_LEVEL: u16 = 0x0044;
 pub const ADDR_FALL_TIMER: u16 = 0x0045;
-pub const ADDR_AUTOREPEAT_X: u16 = 0x0046; // DAS counter (0..16)
+pub const ADDR_AUTOREPEAT_X: u16 = 0x0046;
 pub const ADDR_PLAY_STATE: u16 = 0x0048;
-pub const ADDR_LINES: u16 = 0x0050; // low byte BCD, high byte binary at 0x0051
+pub const ADDR_LINES: u16 = 0x0050;
 pub const ADDR_DROP_SPEED: u16 = 0x00AF;
-pub const ADDR_FRAME_COUNTER: u16 = 0x00B1; // 2 bytes LE
+pub const ADDR_FRAME_COUNTER: u16 = 0x00B1;
 pub const ADDR_NEXT_PIECE: u16 = 0x00BF;
 pub const ADDR_GAME_MODE: u16 = 0x00C0;
-pub const ADDR_PLAYFIELD: u16 = 0x0400; // 200 bytes (10 cols x 20 rows)
+pub const ADDR_PLAYFIELD: u16 = 0x0400;
 
 pub const EMPTY_TILE: u8 = 0xEF;
 
@@ -39,8 +37,7 @@ pub struct RamState {
     pub holes: u16,
     pub occupied_count: u16,
     pub col_heights: [u8; 10],
-    /// Locked playfield, row-major: bit `col` of `board[row]` is filled.
-    /// Rows are the raw buffer rows, matching `tetriminoY`.
+
     pub board: [u16; 20],
 }
 
@@ -50,15 +47,12 @@ impl RamState {
         let play_state = nes.read_cpu_ram(ADDR_PLAY_STATE);
         let level = nes.read_cpu_ram(ADDR_LEVEL);
 
-        // Lines: low byte at 0x50 is 2 BCD digits, 0x51 is hundreds (binary).
         let lines_lo_bcd = nes.read_cpu_ram(ADDR_LINES);
         let lines_hi_bin = nes.read_cpu_ram(ADDR_LINES + 1);
         let lines = (lines_hi_bin as u16) * 100
             + ((lines_lo_bcd >> 4) as u16) * 10
             + ((lines_lo_bcd & 0x0F) as u16);
 
-        // Score: binary 32-bit little-endian at 0x0008..0x000B.
-        // Fallback to BCD score at 0x000C if bin_score is 0 but BCD has values.
         let bin_score = (nes.read_cpu_ram(ADDR_BIN_SCORE) as u32)
             | ((nes.read_cpu_ram(ADDR_BIN_SCORE + 1) as u32) << 8)
             | ((nes.read_cpu_ram(ADDR_BIN_SCORE + 2) as u32) << 16)
@@ -88,7 +82,6 @@ impl RamState {
         let frame_counter = (nes.read_cpu_ram(ADDR_FRAME_COUNTER) as u16)
             | ((nes.read_cpu_ram(ADDR_FRAME_COUNTER + 1) as u16) << 8);
 
-        // Playfield analysis (20 rows x 10 cols)
         let mut col_heights = [0u8; 10];
         let mut occupied_count = 0u16;
         let mut holes = 0u16;
@@ -181,18 +174,7 @@ fn bcd_byte_to_u32(val: u8) -> u32 {
     tens * 10 + units
 }
 
-pub fn piece_id_to_name(id: u8) -> &'static str {
-    match id {
-        0..=3 => "T",
-        4..=7 => "J",
-        8..=9 => "Z",
-        10 => "O",
-        11..=12 => "S",
-        13..=16 => "L",
-        17..=18 => "I",
-        _ => "--",
-    }
-}
+pub use bitboard_engine::pieces::piece_name as piece_id_to_name;
 
 #[cfg(test)]
 mod tests {

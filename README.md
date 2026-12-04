@@ -2,7 +2,7 @@
 
 A cycle- and logic-accurate NES Tetris (1989) environment, bitboard simulator, and level-30 Neuroevolution AI, powered by the [TetrisGYM](TetrisGYM) ROM hack.
 
-Beat the world record in a competitive setting on the same seed, see [https://www.instagram.com/reel/De_nJxSMyi6/?utm_source=ig_web_copy_link&cnvx=MzRlODBiNWFlZA==&avpt=MzRlODBiNWFlZA==](instagram video)
+Beat the world record in a competitive setting on the same seed, see [instagram video](https://www.instagram.com/reel/De_nJxSMy16/?utm_source=ig_web_copy_link&igsh=MzRlODBiNWFlZA==).
 
 ## Quickstart
 
